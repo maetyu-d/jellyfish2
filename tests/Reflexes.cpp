@@ -1,4 +1,4 @@
-#include "Nerves.hpp"
+#include "Game.hpp"
 #include <cstdio>
 #include <cstdlib>
 
@@ -12,6 +12,23 @@ static void check(bool condition,const char* message) {
 }
 
 int main() {
+    // Simulate full reach, a sudden loss of clearance, and a release
+    // during a reversal. Include one delayed frame on each return.
+    for(int fps:{24,30,60,120}) {
+        PathOffset path;
+        for(Vec3 target:{Vec3{4,0,0},Vec3{},Vec3{-2,2,0},Vec3{}}) {
+            int frames=target.y>0 ? fps/2 : fps*5;
+            for(int i=0;i<frames;++i) {
+                auto before=path;
+                double dt=i==3?.075:1./fps;
+                path.follow(target,dt);
+                check(length(path.position-before.position)<=1.651*dt,"Path return jumped");
+                check(length(path.velocity-before.velocity)<=4.001*dt,"Abrupt velocity change");
+            }
+            if(length(target)==0)
+                check(length(path.position)+length(path.velocity)<.001,"Return did not settle");
+        }
+    }
     for(int fps:{30,60,120}) {
         NervousSystem pool;
         Node swimmer{1,{},.05,17,false};

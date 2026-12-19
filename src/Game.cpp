@@ -43,7 +43,24 @@ template<class T> static void followTarget(T& p,T& v,T target,double rate,double
     v=(v-impulse*(rate*dt))*decay;
 }
 
+void PathOffset::follow(Vec3 target,double elapsed) {
+    // A grazing contact can change the permitted travel by several radii
+    // in one frame. Bound acceleration and speed after all clearance tests.
+    int steps=std::max(1,int(std::ceil(elapsed*120.)));
+    double h=elapsed/steps;
+    for(int i=0;i<steps;++i) {
+        Vec3 acceleration=(target-position)*36.-velocity*12.;
+        Vec3 next=velocity+acceleration*(h/std::max(1.,length(acceleration)/4.));
+        next=next*(1./std::max(1.,length(next)/1.65));
+        position=position+(velocity+next)*(.5*h);
+        velocity=next;
+    }
+}
+
 void Game::reset() {
+    pathOffset_={};
+    focus_=focusVelocity_=push_=pushVelocity_={};
+    zoom_=1; zoomVelocity_=0;
     yawVelocity_=pitchVelocity_=viewVelocity_=0;
     aimVelocity_=tracking_=trackingVelocity_={};
     nerves_={};
@@ -460,7 +477,22 @@ void Game::steer(double elapsed,double dt,const Camera& sight) {
             }
         }
     }
-    Vec3 offset=direction*travel;
+    Vec3 target=direction*(travel/route_.swimmerSize);
+    pathOffset_.follow({dot(target,route_.widthAxis),dot(target,route_.normal),0},elapsed);
+    Vec3 lateral=pathOffset_.position;
+    Vec3 offset=(route_.widthAxis*lateral.x+route_.normal*lateral.y)*route_.swimmerSize;
+    // While the player coasts, let a crossing neighbour yield the remaining
+    // clearance instead of projecting the player instantly back onto the rail.
+    for(auto& group:railColonies_) for(unsigned i=0;i<group.count;++i) {
+        auto& fish=group.nodes[i];
+        Vec3 gap=fish.position-(railBody_+offset);
+        double distance=length(gap);
+        double clearance=1.22*fish.scale+1.95*route_.swimmerSize;
+        if(distance<clearance) {
+            fish.position=railBody_+offset+(distance>1.e-12?unit(gap):route_.widthAxis)*clearance;
+            fish.nerve->position=fish.position;
+        }
+    }
     body_=railBody_+offset;
     // Track actual travel after clearance checks, in body lengths in the
     // current's frame. This history survives a change of world origin.
@@ -482,8 +514,6 @@ void Game::steer(double elapsed,double dt,const Camera& sight) {
     }
     // Track only lateral displacement, measured in bell radii. World
     // coordinates change scale at each passage and cannot be smoothed directly.
-    Vec3 lateral={dot(offset,route_.widthAxis)/route_.swimmerSize,
-                  dot(offset,route_.normal)/route_.swimmerSize,0};
     followTarget(tracking_,trackingVelocity_,lateral,3.3,elapsed);
     Vec3 lag=tracking_-lateral;
     lag=lag*(avatarBlend_/(1.+length(lag)/.32));
@@ -501,6 +531,8 @@ void Game::steer(double elapsed,double dt,const Camera& sight) {
             lingering_->steering=steering_;
         }
     }
+    Vec3 focusTarget{},pushTarget{};
+    double zoomTarget=1.;
     if (companion && lingerWeight_>0) {
         Vec3 toBell=companion->position-camera_.eye;
         double distance=length(toBell);
@@ -511,22 +543,26 @@ void Game::steer(double elapsed,double dt,const Camera& sight) {
         // change still reveals the colony when the eye is already close.
         double room=std::max(0.,distance-1.65*companion->scale-camera_.nearPlane*camera_.scale);
         double push=std::min({.26*distance,room,2.*route_.swimmerSize});
-        camera_.eye=camera_.eye+aim*(push*closeUp*(1.-avatarBlend_));
+        pushTarget=aim*(push*closeUp/route_.swimmerSize);
         double radiusPixels=camera_.focal*companion->scale/std::max(distance-push*closeUp,companion->scale);
         double magnification=std::clamp(.15*camera_.height/radiusPixels,1.17,2.45);
-        double zoom=mix(1.,magnification,closeUp);
-        camera_.focal*=zoom;
-        Vec3 previous=camera_.forward;
-        if (dot(aim,camera_.forward)>0) {
-            camera_.forward=unit(mix(camera_.forward,aim,.78*lingerWeight_*smooth(0,.45,dot(aim,camera_.forward))));
-            camera_.right=unit(cross(camera_.up,camera_.forward));
-            camera_.up=cross(camera_.forward,camera_.right);
-        }
-        // Swing the chase lens around the same bell while looking at the
-        // neighbour. Back up with the zoom to preserve the player's framing.
-        double radius=length(playerCentre()-camera_.eye)*avatarBlend_;
-        camera_.eye=camera_.eye+(previous-camera_.forward*zoom)*radius;
+        zoomTarget=mix(1.,magnification,closeUp);
+        double weight=.78*lingerWeight_*smooth(0,.45,dot(aim,camera_.forward));
+        focusTarget=(aim-camera_.forward)*weight;
     }
+    // A neighbour can leave the active colony before its visit expires.
+    // Ease every lens adjustment back to neutral even when the target is gone.
+    followTarget(focus_,focusVelocity_,focusTarget,6.,elapsed);
+    followTarget(push_,pushVelocity_,pushTarget,6.,elapsed);
+    followTarget(zoom_,zoomVelocity_,zoomTarget,6.,elapsed);
+    camera_.eye=camera_.eye+push_*((1.-avatarBlend_)*route_.swimmerSize);
+    camera_.focal*=zoom_;
+    Vec3 previous=camera_.forward;
+    camera_.forward=unit(previous+focus_);
+    camera_.right=unit(cross(camera_.up,camera_.forward));
+    camera_.up=cross(camera_.forward,camera_.right);
+    double radius=length(playerCentre()-camera_.eye)*avatarBlend_;
+    camera_.eye=camera_.eye+(previous-camera_.forward*zoom_)*radius;
 }
 void Game::visit(const Node& node,double fade) {
     Vec3 p=camera_.transform(node.position);

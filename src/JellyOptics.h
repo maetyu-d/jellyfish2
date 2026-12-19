@@ -81,7 +81,20 @@ inline Skin skin(Vertex v, Section a, Section b,float t,float4 flex) {
     float nx=(m.x*v.normal.x-m.y*v.normal.y)/r2, ny=(m.y*v.normal.x+m.x*v.normal.y)/r2;
     float nz=(v.normal.z-dz.x*nx-dz.y*ny)/max(.2f,1.f+dw.x);
     float tilt=2.f*(p.x*nx+p.y*ny-.32f*nz);
-    return {p,direction(float3{nx+tilt*sx*x,ny+tilt*sy*y,nz})};
+    // Three volume-preserving shears carry the skin, inner layers and
+    // sensory contacts together. Apply each inverse transpose to the normal.
+    float3 n={nx+tilt*sx*x,ny+tilt*sy*y,nz};
+    float phase=w.w;
+    float angle=3.8f*p.y+2.5f*p.z+phase;
+    p.x+=.175f*sin(angle);
+    n.yz-=float2{3.8f,2.5f}*(.175f*cos(angle)*n.x);
+    angle=3.6f*p.z-2.7f*p.x-.83f*phase;
+    p.y+=.155f*sin(angle);
+    n.zx-=float2{3.6f,-2.7f}*(.155f*cos(angle)*n.y);
+    angle=3.9f*p.x+2.3f*p.y+.67f*phase;
+    p.z+=.14f*sin(angle);
+    n.xy-=float2{3.9f,2.3f}*(.14f*cos(angle)*n.z);
+    return {p,direction(n)};
 }
 
 // Preserve coverage on narrow filaments at small screen sizes. Cap the
@@ -397,46 +410,11 @@ inline float strandWave(float phase,float span,float offset) {
 }
 inline float surfaceRelief(float2 uv,float2 footprint,int tissue,float lobes,float phase) {
     const float a=uv.x,t=uv.y;
-    if(tissue<=1 || tissue==6) {
-        // The bell and its inner water contours share a circumferential seam.
-        float v=tissue==6 ? (t>1.5f?t-2.f:t) : t;
-        float bend=sin(4.f*a+8.f*v+phase);
-        float radial=2.f*lobes*a+3.f*bend+2.f*sin(13.f*v-a);
-        float ribs=strandWave(radial,(2.f*lobes+14.f)*footprint.x+50.f*footprint.y,1.7f*bend);
-        float folds=strandWave(30.f*v+2.6f*sin(3.f*a+6.f*v+phase),
-                               8.f*footprint.x+46.f*footprint.y,1.4f-bend);
-        float pole=ease(.02f,.20f,v);
-        if(tissue==6) pole*=1.f-ease(.82f,.99f,v);
-        float relief=.12f*ribs+.08f*folds+.06f*ribs*folds;
-        if(tissue==0) {
-            // A main canal divides twice on its way to the marginal ring.
-            // Use the UV footprint to soften and eventually retire fine forks.
-            float meridian=lobes*(a+.038f*sin(2.f*a+7.f*v+phase));
-            float arc=abs(sin(.5f*meridian));
-            float fork=.59f*ease(.27f,.76f,v);
-            float twig=.22f*ease(.60f,.94f,v);
-            float gap=abs(arc-fork);
-            float span=lobes*(.55f*footprint.x+.15f*footprint.y)+2.1f*footprint.y;
-            float width=.058f+span;
-            float lumen=exp(-arc*arc/(width*width));
-            float secondary=(gap-twig)/width;
-            float branches=exp(-secondary*secondary)*ease(.27f,.48f,v);
-            float highlight=max(lumen,branches)*(.058f/width);
-            float circum=(v-.934f+.012f*cos(meridian))/(.010f+footprint.y);
-            float ring=exp(-circum*circum)*(.010f/(.010f+footprint.y));
-            relief=relief*.68f+.46f*highlight+.26f*ring-.055f;
-        }
-        return 1.f+pole*relief;
-    }
-    // Tube coordinates wrap across the filament and run from root to tip.
-    // The oral arms use the same coordinates on a folded sheet.
-    float lengthRate=tissue==3 ? 198.f : tissue==4 ? 72.f : tissue==2 ? 12.566371f*lobes : 16.f;
-    float circum=6.283185f*a;
-    float rings=strandWave(lengthRate*t+1.8f*sin(circum+phase),
-                           lengthRate*footprint.y+11.4f*footprint.x,1.3f);
-    float fibre=strandWave(2.f*circum+2.f*sin(7.f*t+phase),
-                           12.57f*footprint.x+14.f*footprint.y,-.8f);
-    return 1.f+.15f*rings+.085f*fibre;
+    float latitude=1.5707963f*(tissue==6 ? 2.f*(t>1.5f?t-2.f:t):t);
+    float x=sin(latitude)*cos(a), y=sin(latitude)*sin(a), z=cos(latitude);
+    float swirl=sin(4.f*x+3.f*y+phase)+cos(5.f*z-2.f*x);
+    float fold=17.f*z+8.f*y+3.f*swirl;
+    return 1.f+.09f*strandWave(fold,46.f*(footprint.x+footprint.y),swirl);
 }
 
 // Straight RGB and optical opacity. The gel transmits most light through its
@@ -473,125 +451,19 @@ inline float4 shade(float3 n,float3 eye,float3 light,float4 uv,int tissue,float 
         float alpha=1.f-exp(-density*chord);
         return {colour.x,colour.y,colour.z,alpha};
     }
-    float t=uv.y,a=uv.x;
-    float4 liningSample={0.f,0.f,0.f,0.f};
-    bool hasLining=interior>0.f && tissue<=1;
-    if(hasLining) {
-        // Both the radially folded mantle and the shorter velum use the
-        // parametric coordinates of the moving mesh. The canals split as
-        // they approach the scalloped lip, leaving clear gel between them.
-        float radial=sin(t*1.77f);
-        float x=radial*cos(a), y=radial*sin(a);
-        float eddy=sin(8.f*x+2.f*sin(5.f*y-worldPhase))+cos(9.f*y-3.f*x);
-        float marbling=.5f+.5f*sin(14.f*x+11.f*y+2.4f*eddy+.16f*sin(clock*.24f));
-        float turn=a+.060f*sin(3.f*a+7.f*t+worldPhase)+.040f*sin(10.f*t-2.f*a);
-        float meridian=lobes*turn;
-        float spread=ease(.26f,.84f,t);
-        float ridge=.5f+.5f*cos(meridian);
-        float trunk=abs(sin(.5f*meridian));
-        float fork=trunk-.66f*spread;
-        float canals=(exp(-115.f*trunk*trunk)+.74f*spread*exp(-155.f*fork*fork))*ease(.055f,.22f,t);
-        float tide=.5f+.5f*cos(7.f*t-clock*.52f+.5f*sin(meridian));
-        float pleat=ridge*ridge*ease(.05f,.55f,t);
-        float lip=exp(-1300.f*(1.f-t)*(1.f-t));
-        float sheen=sat(.42f+.38f*dot(n,light)+.20f*cos(meridian+.8f)*spread);
-        float3 gel=blend(body,bright,.15f+.37f*sheen);
-        float3 pearl=blend(bright,float3{1.f,.82f,.72f},.47f);
-        gel=blend(gel,accent,.22f*tide*pleat);
-        gel=blend(gel,pearl,sat(.53f*canals+.28f*pleat+.55f*lip));
-        // Four translucent pouches nest against the crown. Their paired
-        // contours share the bell's stroke and naturally foreshorten.
-        float sector=4.f*(a-.23f);
-        float across=radial*sin(sector)*.30f;
-        // Cosine of four times the azimuth folds each quadrant symmetrically.
-        float centreLine=.27f+.04f*cos(sector);
-        float longAxis=(radial-centreLine)/.18f, shortAxis=across/.092f;
-        float pouchRadius=sqrt(longAxis*longAxis+shortAxis*shortAxis);
-        float openEnd=ease(-.99f,-.36f,longAxis)*ease(-.60f,.30f,cos(sector));
-        float pouch=exp(-24.f*(pouchRadius-1.f)*(pouchRadius-1.f))*openEnd;
-        float lining=exp(-75.f*(pouchRadius-.71f)*(pouchRadius-.71f))*openEnd;
-        float tissueLight=.09f*marbling+.085f*eddy+.14f*tide;
-        gel*=.88f+tissueLight;
-        float3 warm=blend(bright,float3{1.f,.61f,.45f},.60f);
-        if(tissue==0) gel=blend(gel,warm,sat(.70f*pouch+.34f*lining));
-        float density=.43f+.20f*pleat+.23f*canals+.12f*lip+.09f*marbling+.16f*pouch;
-        if(tissue==1) { gel=blend(gel,accent,.22f); density*=.82f; }
-        liningSample={gel.x,gel.y,gel.z,sat(density)};
-        // Through a completely enclosed bell only its lining is visible.
-        if(interior==1.f) return liningSample;
-    }
-    float edge=1.f-abs(dot(n,eye)), fresnel=edge*edge;
-    float diffuse=abs(dot(n,light)), h=abs(dot(n,direction(light+eye)));
-    float spec=pow(min(1.f,h),32.f);
-    float3 col;
-    float alpha;
-    if(tissue==0 && !hasLining) {
-        // Stillwater's branching canals and thin scalloped lace. The
-        // passage lining remains visible when seen from within a host.
-        float fold=lobes*a+.67f*sin(3.f*a+4.f*t);
-        float canal=abs(sin(fold)), fork=canal-.61f*ease(.31f,.83f,t);
-        float width=.064f+3.f*lobes*footprint.x+1.8f*footprint.y;
-        float vein=(exp(-canal*canal/(width*width))+.7f*exp(-fork*fork/(width*width))*ease(.32f,.61f,t))
-                  *(.064f/width)*ease(.07f,.52f,t);
-        float lip=(t-.943f-.015f*sin(lobes*a))/(.013f+footprint.y);
-        float lace=exp(-lip*lip), ribs=.5f+.5f*cos(2.f*fold);
-        float sheen=.38f*fresnel+.46f*vein+.29f*lace+.12f*diffuse+.08f*ribs*t;
-        col=blend(body,bright,sat(sheen+.23f*spec));
-        alpha=(foreground?.20f:.15f)+.55f*fresnel+.06f*ribs*t+.39f*vein+.16f*lace+.15f*spec;
-        alpha*=1.f-.30f*observation*abs(dot(n,eye));
-    } else if(foreground) {
-        if(tissue<=1) {
-            col=blend(body,bright,.15f+.21f*fresnel);
-            alpha=.055f+.14f*fresnel;
-        } else if(tissue==3) {
-            float pleat=.5f+.5f*cos(99.f*t+2.8f*sin(6.283f*a));
-            col=blend(body*.59f,blend(body,accent,.27f),.25f+.56f*pleat); alpha=.32f;
-        } else {
-            col=blend(body,bright,.10f+.26f*diffuse+.18f*spec);
-            alpha=tissue==4 ? (.12f+.12f*diffuse+.16f*fresnel)*(1.f-.59f*t) :
-                  tissue==5 ? .49f-.30f*t : .57f;
-        }
-    } else {
-        float shine;
-        if(tissue<=1) {
-            float theta=a+.031f*sin(4.f*t+a*3.f)+.017f*sin(8.f*t-2.f*a);
-            float arc=abs(sin(.5f*lobes*theta));
-            float vein=exp(-260.f*arc*arc);
-            float fork=arc-.64f*ease(.36f,.93f,t);
-            vein=max(vein,.76f*exp(-570.f*fork*fork)*ease(.37f,.64f,t));
-            vein*=ease(.06f,.17f,t);
-            float margin=ease(.91f,.995f,t);
-            float silk=.5f+.5f*cos(15.f*t+1.5f*sin(3.f*a)-clock*.55f);
-            shine=.13f+.51f*fresnel+.35f*vein+.18f*margin+.43f*spec;
-            alpha=.15f+.44f*fresnel+.16f*vein+.17f*margin+.075f*silk*silk;
-            if(tissue==1) { shine*=.79f; alpha*=.48f; }
-        } else if(tissue==2) {
-            shine=.49f+.21f*diffuse+.21f*spec; alpha=.75f;
-        } else if(tissue==3) {
-            shine=.32f+.39f*diffuse+.20f*spec; alpha=.48f;
-        } else if(tissue==4) {
-            float frill=abs(2.f*a-1.f);
-            shine=.21f+.28f*diffuse+.24f*frill+.13f*spec;
-            alpha=(.22f+.18f*frill+.20f*fresnel)*(1.f-.43f*t);
-        } else {
-            float strand=ease(0.f,.13f,t);
-            float lip=.49f+.21f*diffuse+.21f*spec;
-            shine=lip+strand*(.33f+.36f*diffuse+.12f*spec-lip);
-            alpha=.65f+strand*(.04f-.40f*t);
-        }
-        // The near membrane stays visible at its rim while the colony is in focus.
-        if(tissue<=1) alpha*=1.f-(.40f+.30f*observation)*abs(dot(n,eye));
-        float iridescence=(.035f+.08f*fresnel)*(.5f+.5f*sin(7.f*t+3.f*a-clock*.33f));
-        float3 pigment=blend(body,accent,iridescence)*(.73f+.27f*diffuse);
-        col=blend(pigment,bright,sat(shine));
-        float opal=.34f*spec+.16f*fresnel;
-        if(tissue==0) opal+=.12f*pow(min(1.f,h),8.f);
-        col=blend(col,float3{1.f,.97f,.96f},opal);
-    }
-    if(hasLining) {
-        col=blend(col,liningSample.xyz,interior);
-        alpha+=interior*(liningSample.w-alpha);
-    }
+    float latitude=uv.y*1.5707963f;
+    float x=sin(latitude)*cos(uv.x),y=sin(latitude)*sin(uv.x),z=cos(latitude);
+    float eddy=sin(4.f*x+3.f*y+worldPhase+.24f*clock)+cos(5.f*z-2.f*x-.19f*clock);
+    float field=sin(6.f*z+3.f*y+2.1f*eddy)+.52f*cos(8.f*x-2.f*y+eddy);
+    float vein=exp(-42.f*field*field)/(1.f+32.f*(footprint.x+footprint.y));
+    float edge=1.f-sat(abs(dot(n,eye))), rim=edge*edge;
+    float diffuse=.5f+.5f*dot(n,light);
+    float spec=pow(sat(abs(dot(n,direction(light+eye)))),22.f);
+    float3 gel=blend(body,accent,.15f+.11f*sin(field+clock*.13f));
+    float3 col=blend(gel,bright,sat(.18f*diffuse+.48f*rim+.28f*vein+.36f*spec));
+    col*=.84f+.18f*diffuse+.07f*eddy;
+    float alpha=(foreground?.19f:.13f)+.52f*rim+.14f*vein+.18f*spec+.16f*interior;
+    alpha*=1.f-.30f*observation*(1.f-edge);
     return {col.x,col.y,col.z,sat(alpha)};
 }
 } // namespace optics

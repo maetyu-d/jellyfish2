@@ -31,242 +31,51 @@ void grid(SurfaceMesh& mesh,Tissue tissue,int slices,int rows,Surface surface) {
     }
 }
 
+// A continuous, asymmetric radial field. Cartesian coordinates make both
+// poles and the longitudinal seam independent of the sampling direction.
 struct Anatomy {
-    int lobes;
-    double phase,width,height;
-    explicit Anatomy(int form) : lobes(bellLobes(form)),phase(form*2.399963),
-        width(bellRestWidth(form)),height(.68+.08*std::sin(form*1.83)) {}
-    double ripple(double angle,double t) const {
-        return .021*std::sin(t*pi)*t*std::cos(lobes*angle+phase);
-    }
-    Vec3 bell(double a,double t) const {
-        double theta=t*(1.695+.025*std::sin(phase));
-        double s=std::sin(theta),edge=t*t*t;
-        double lobe=std::cos(lobes*a+phase+.16*std::sin(3*a));
-        double r=width*s*(1+.034*edge*lobe+.023*s*s*std::sin(3*a+phase));
-        r+=width*.010*edge*std::cos(2*lobes*a+phase);
-        double z=-.11+height*std::cos(theta)+edge*(.047*lobe+.019*std::sin(3*a+phase));
-        // Raised sectors in the gel catch a travelling highlight as the bell
-        // contracts. Their height vanishes at the pole and the attached rim.
-        double envelope=std::sin(pi*t);
-        double fold=std::cos(lobes*a+phase+.48*std::sin(5*t+2*a));
-        double relief=.008*envelope*envelope*(fold+.20*fold*fold);
-        return polar(r+relief*s,a,z+relief*std::cos(theta));
+    double phase,width;
+    explicit Anatomy(int form):phase(form*2.399963),width(bellRestWidth(form)) {}
+    Vec3 surface(double a,double t) const {
+        double theta=t*pi*.5;
+        Vec3 d=polar(std::sin(theta),a,std::cos(theta));
+        double r=1.+.145*std::sin(4.3*d.x+2.8*d.y+phase)*std::cos(3.7*d.z-phase)
+                   +.115*std::cos(4.6*d.y-2.2*d.z+phase)
+                   +.085*std::sin(5.2*d.z+3.1*d.x-phase);
+        return {width*r*d.x,width*r*d.y,.63*r*d.z};
     }
 };
 
-template<class Centre,class Radius>
-void tube(SurfaceMesh& mesh,Tissue tissue,int sides,int steps,Centre centre,Radius radius) {
-    // The curve's tangents steer circular cross-sections along each filament.
-    grid(mesh,tissue,sides,steps,[&](double u,double v) {
-        Vec3 p=centre(v), tangent=unit(centre(v+.0002)-centre(v-.0002));
-        Vec3 x=unit(cross(tangent,{0,0,1})),y=cross(tangent,x);
-        double a=u*tau, r=radius(v);
-        return Sample{p+(x*std::cos(a)+y*std::sin(a))*r,u,v};
-    });
-}
-
-// The lower half of the marginal ring opens into each tentacle. Its
-// perimeter is also the first section of the strand, with separate UVs
-// for the rim and the filament but identical positions and skin weights.
-void growFringe(SurfaceMesh& mesh,const Anatomy& a,Detail detail,bool passage,int slices) {
-    bool fine=detail==Detail::close, far=detail==Detail::distant;
-    int sides=fine?8:4, steps=fine?80:far?5:19;
-    int jointRows=fine?3:far?1:2;
-    int openingRows=fine?2:1;
-    int full=passage?24:40, middle=passage?16:24;
-    int count=fine?full:far?middle/2:middle;
-    auto strandAt=[&](int k) {
-        int slot=fine?k:int(std::round(double(far?2*k:k)*full/middle));
-        return int(std::round(60.*slot/full))%60;
-    };
-    auto angleAt=[&](int k) {
-        int strand=strandAt((k+count)%count);
-        double angle=tau*strand/60.+.034*std::sin(1.9*strand+a.phase);
-        return angle+(k<0?-tau:k>=count?tau:0.);
-    };
-    auto halfSpan=[&](int k) {
-        double gap=std::min(angleAt(k)-angleAt(k-1),angleAt(k+1)-angleAt(k));
-        return std::min(.045,.27*gap);
-    };
-    struct RimPoint { Vec3 p,n; };
-    auto rim=[&](double angle,double phi) {
-        Vec3 tangent=unit(a.bell(angle+.0001,1)-a.bell(angle-.0001,1));
-        Vec3 down=unit(cross(tangent,polar(1,angle,0)));
-        Vec3 radial=cross(down,tangent);
-        Vec3 n=radial*std::cos(phi)+down*std::sin(phi);
-        double radius=(passage?.007:.010)+.0025*std::cos(angle*a.lobes+a.phase);
-        // Follow the actual polygonal bell edge at this LOD.
-        double sample=angle*slices/tau,lo=std::floor(sample),step=tau/slices;
-        Vec3 margin=mix(a.bell(lo*step,1),a.bell((lo+1)*step,1),sample-lo);
-        return RimPoint{margin+n*radius,n};
-    };
-    auto lip=[&](double left,double right,bool open) {
-        double sectors=(right-left)*slices/tau;
-        int rows=open?openingRows:fine?2*std::max(1,int(std::ceil(sectors/2))):
-                                       std::max(1,int(std::ceil(sectors)));
-        grid(mesh,Tissue::lip,open?sides/2:sides,rows,[&](double u,double v) {
-            double angle=mix(left,right,v),phi=open?pi*(1+u):tau*u;
-            return Sample{rim(angle,phi).p,phi/tau,angle/tau};
-        });
-    };
-    for(int k=0;k<count;++k) {
-        double angle=angleAt(k),span=halfSpan(k);
-        int next=(k+1)%count;
-        lip(angle-span,angle+span,true);
-        lip(angle+span,angleAt(k+1)-halfSpan(next),false);
-
-        int strand=strandAt(k);
-        double seed=a.phase+.5*strand*2.39996;
-        double reach=.5+.5*std::sin(seed);
-        double len=passage?.54+.67*reach:a.width*(2.32+.82*reach);
-        // Stable strand properties survive changes in mesh resolution.
-        // Long filaments sample farther down the trailing wave. Small
-        // differences in compliance keep neighbours from moving in lockstep.
-        double lag=.15*reach+.035*std::cos(3.7*strand+a.phase);
-        double compliance=.83+.22*reach+.14*std::sin(4.13*strand+a.phase);
-        double bias=.48*std::cos(2.73*strand-a.phase);
-        Vec3 origin=rim(angle,pi*.5).p;
-        Vec3 radial=polar(1,angle,0),along=polar(1,angle+pi/2,0);
-        Vec3 exit=unit(a.bell(angle,1)-a.bell(angle,.98));
-        auto centre=[&](double t) {
-            double free=smooth(0,.20,t),sway=(.13*t+.045*t*t)*free;
-            return origin+Vec3{0,0,-len*t}+(exit+Vec3{0,0,1})*(len*t*(1-free))
-                       +radial*((passage?.68:-.24)*t*t+sway*std::sin(6.5*t+seed))
-                       +along*(sway*std::sin(5.3*t-seed));
-        };
-        struct Edge { Vec3 offset,normal; double lateral,outward; };
-        std::vector<Edge> edge;
-        auto addEdge=[&](double lateral,double phi) {
-            auto point=rim(angle+lateral*span,phi);
-            double outward=std::cos(phi),r=std::hypot(lateral,outward);
-            edge.push_back({point.p-origin,point.n,lateral/r,outward/r});
-        };
-        // Walk both longitudinal edges and the two semicircular ends of
-        // the opening, in the same subdivisions used by the lip patches.
-        addEdge(-1,0);
-        if(openingRows==2) addEdge(0,0);
-        for(int j=0;j<sides/2;++j) addEdge(1,tau*j/sides);
-        addEdge(1,pi);
-        if(openingRows==2) addEdge(0,pi);
-        for(int j=sides/2;j>0;--j) addEdge(-1,tau*j/sides);
-
-        unsigned segments=unsigned(edge.size()),first=uint32_t(mesh.vertices.size());
-        for(int row=0;row<=steps+jointRows;++row) {
-            double t=row<jointRows ? .09*row/jointRows : .09+.91*(row-jointRows)/steps;
-            double release=smooth(0,.12,len*t);
-            Vec3 p=centre(t), tangent=unit(centre(t+.0002)-centre(t-.0002));
-            Vec3 out=unit(cross(tangent,along)),side=cross(out,tangent);
-            double radius=(strand%2?.62:1.)*(far?.011:.0053)*(1-.85*t)
-                          *std::sqrt(std::max(0.,1.-t))*(.88+.12*std::cos(8*t+seed));
-            double freedom=t*t*release;
-            Vec3 drag=polar(freedom*compliance,angle+bias*t,0);
-            for(unsigned j=0;j<=segments;++j) {
-                const Edge& e=edge[j%segments];
-                Vec3 n=side*e.lateral+out*e.outward;
-                Vec3 pos=p+mix(e.offset,n*radius,release);
-                mesh.vertices.push_back({pack(pos,int(Tissue::tentacle)),pack(unit(mix(e.normal,n,release)),lag*freedom),
-                    {float(j)/segments,float(t),float(drag.x),float(drag.y)}});
-                if(j==segments || row==steps+jointRows) continue;
-                uint32_t i=first+row*(segments+1)+j,b=i+segments+1;
-                mesh.indices.insert(mesh.indices.end(),{i,b,i+1,i+1,b,b+1});
-            }
-        }
-    }
-}
-
 SurfaceMesh buildMesh(int shape,Detail detail,bool passage) {
-    const bool fine=detail==Detail::close, far=detail==Detail::distant;
     Anatomy a(shape);
-    // Keep the lobe pattern and analytic surface normals at every distance.
-    // Most of the opening school projects to only a handful of pixels.
-    int rings=fine?32:far?4:10;
-    int slices=a.lobes*(fine?24:far?2:5);
+    int rings=detail==Detail::close?48:detail==Detail::middle?18:7;
+    int slices=detail==Detail::close?160:detail==Detail::middle?64:24;
     SurfaceMesh mesh;
-    grid(mesh,Tissue::bell,slices,rings,[&](double u,double t) {
-        return Sample{a.bell(u*tau,t),u*tau,t,{},a.ripple(u*tau,t)};
-    });
-    // Nested density contours accumulate optical depth through the bell.
-    // Their soft edges overlap, and the same skinning as the membrane keeps
-    // the water tucked inside the dome throughout its stroke.
-    for (double fraction : {.72,1.0}) {
-        grid(mesh,Tissue::water,fine?96:far?14:36,fine?18:far?5:11,[&](double u,double v) {
-            double latitude=(v-.5)*pi;
-            double r=.86*a.width*fraction*std::cos(latitude);
-            double bottom=mouthHeight*a.width/passageRestRim;
-            double top=-.13+a.height;
-            double z=(top+bottom)*.5+(top-bottom)*.5*fraction*std::sin(latitude);
-            return Sample{polar(r,u*tau,z),u*tau,v+(fraction<1.?2.:0.)};
-        });
-    }
-    // In a passage bell the velum folds back around a scalloped opening.
-    // The lumen is empty geometry all the way through its inner lip.
-    auto throat=[&](double angle) {
-        double fluting=1+.055*std::cos(a.lobes*angle+a.phase)+.025*std::sin(3*angle+a.phase);
-        return polar(mouthRadius*a.width/passageRestRim*fluting,angle,mouthHeight*a.width/passageRestRim);
-    };
-    auto underside=[&](double angle,double t) {
-        Vec3 rim=a.bell(angle,1);
-        if (passage) {
-            Vec3 p=mix(throat(angle),rim,t);
-            p.z+=.14*std::sin(pi*t);
-            return p;
+    // Keep one uninterrupted skin. The lower hemisphere of a passage
+    // turns back into the navigable opening around the current.
+    grid(mesh,Tissue::bell,slices,2*rings,[&](double u,double v) {
+        double angle=u*tau, t=2.*v;
+        Vec3 p=a.surface(angle,t);
+        if(passage && t>1.) {
+            double q=t-1.;
+            Vec3 throat=polar(mouthRadius*a.width/passageRestRim,angle,mouthHeight*a.width/passageRestRim);
+            p=mix(a.surface(angle,1.+.42*q),throat,smooth(0.,1.,q));
         }
-        return Vec3{rim.x*t,rim.y*t,rim.z+.37*(1-t*t)};
-    };
-    grid(mesh,Tissue::underside,slices,fine?9:far?2:5,[&](double u,double t) {
-        return Sample{underside(u*tau,t),u*tau,t};
+        return Sample{p,angle,t};
     });
-    if (passage)
-        tube(mesh,Tissue::lip,fine?9:far?4:6,slices,[&](double t){return throat(t*tau);},
-             [&](double t){return .008+.002*std::cos(a.lobes*tau*t+a.phase);});
-    growFringe(mesh,a,detail,passage,slices);
-
-    for(int k=0;k<4;++k) {
-        double az=(k+.5)*tau/4+.24*std::sin(a.phase);
-        // The passage bell carries its horseshoes on the folded velum,
-        // leaving open water above the swimmer once the lip passes behind.
-        tube(mesh,Tissue::gonad,fine?9:far?4:6,fine?64:far?8:25,[&](double t) {
-            double angle=mix(-2.69,2.69,t);
-            Vec3 radial=polar(1,az,0),across=polar(1,az+pi/2,0);
-            return radial*((passage?.62:.31)+(passage?.073:.175)*std::cos(angle))
-                +across*((passage?.085:.145)*std::sin(angle))
-                +Vec3{0,0,(passage?-.11:.20)+.028*std::cos(angle)};
-        },[&](double t){return (passage?.60:1.)*(.023+.022*std::sin(pi*t))*std::sqrt(smooth(0,.09,std::min(t,1-t)));});
-
-        // Each oral arm is a single frilled sheet, rooted under the bell.
-        grid(mesh,Tissue::arm,fine?12:far?2:5,fine?136:far?12:32,[&](double u,double t) {
-            double side=2*u-1, envelope=std::sin(std::clamp(t,0.,1.)*pi);
-            double turn=az+.74*std::sin(6.3*t+a.phase*.22)+(passage?.45:4.8)*t;
-            double r=(passage?.55+.20*t:.18)+.055*std::sin(7*t+k);
-            double len=(passage?.94:2.15)+.14*std::cos(k*2.1+a.phase);
-            double width=(.066+.12*envelope)*(1-.60*t)*std::sqrt(std::max(0.,1-t));
-            double crease=26*t+side*2.0+k;
-            double fold=(std::sin(crease)+.23*std::sin(2*crease))*side*side;
-            Vec3 c=polar(r,turn,.12-len*t);
-            Vec3 right=polar(1,turn+.75*std::sin(t*7+az),0);
-            Vec3 normal={-right.y,right.x,0};
-            Vec3 p=c+right*(side*width)+normal*(fold*width*.66);
-            // Let the whole width of the oral arm emerge from the curved
-            // underside. On passage bells its foot sits outside the lumen.
-            Vec3 foot=underside(az+side*(passage?.15:.47),passage?.40:.22);
-            double free=smooth(0,.21,t);
-            p=mix(foot+Vec3{0,0,.008-len*t},p,free);
-            double flutter=.047*side*side*envelope*std::sin(21*t+2.6*side+k);
-            return Sample{p,u,t,polar(t*t*free*.78,az,0),flutter*free};
+    for(double fraction:{.48,.69}) {
+        grid(mesh,Tissue::water,slices/2,rings,[&](double u,double v) {
+            Vec3 p=a.surface(u*tau,2.*v)*fraction;
+            return Sample{p,u*tau,v+(fraction<.6?2.:0.)};
         });
     }
     return mesh;
 }
 } // namespace
 
-// Project contacts through the same sections as the mesh, independently of
-// its changing tessellation. Only the tiny flutter offset needs the normal.
 Vec3 bellContact(int shape,double angle,double t,const SwimPose& pose,Float4 flex) {
-    Anatomy a(shape);
-    double theta=t*(1.695+.025*std::sin(a.phase));
-    Vec3 normal=polar(std::sin(theta),angle,std::cos(theta));
-    SurfaceVertex v{pack(a.bell(angle,t)),pack(normal,a.ripple(angle,t)),{}};
+    Vec3 p=Anatomy(shape).surface(angle,t);
+    SurfaceVertex v{pack(p),pack(unit(p)),{}};
     float section=optics::sectionIndex(v);
     int k=std::min(int(section),sectionCount-2);
     return unpack(optics::skin(v,pose[k],pose[k+1],section-k,flex).p);
@@ -380,7 +189,7 @@ double residentStrokeLift(double stroke) {
 
 SwimPose swimPose(double stroke,double drift,bool resident) {
     SwimPose pose;
-    const Angle tide(drift), crossTide(.83*drift), ripple(2.15*drift);
+    const Angle tide(drift), crossTide(.83*drift);
     auto beat=bellStroke(stroke);
     double strokeLift=(resident?.042:.12)*beat.travel;
     for(int i=0;i<sectionCount;++i) {
@@ -415,7 +224,7 @@ SwimPose swimPose(double stroke,double drift,bool resident) {
         double sideways=.072*std::cos(phase)*driftStrength;
         pose[i]={{float(radius*std::cos(turn)),float(radius*std::sin(turn)),float(x),float(y)},
                  {float(lift),float(inward),float(sideways),
-                  float(ripple.sinPlus(section.flutter))}};
+                  float(drift*.39)}};
     }
     return pose;
 }

@@ -40,6 +40,12 @@ struct Frame {
 };
 void paintBitmap(CGContextRef ctx, const Frame& frame);
 
+// Travel in the local current frame, in swimmer radii.
+struct PathOffset {
+    Vec3 position{},velocity{};
+    void follow(Vec3 target,double elapsed);
+};
+
 class Game {
 public:
     Controls controls;
@@ -68,6 +74,9 @@ private:
     double depth_=openingDepth, time_=0, currentSpeed_=driftSpeed;
     double yaw_=0, pitch_=0, avatarBlend_=1;
     double bank_=0, yawVelocity_=0, pitchVelocity_=0, viewVelocity_=0;
+    PathOffset pathOffset_;
+    Vec3 focus_,focusVelocity_,push_,pushVelocity_;
+    double zoom_=1,zoomVelocity_=0;
     Vec3 aimVelocity_, tracking_, trackingVelocity_;
     Route route_{};
     double waterLevel_=0;
