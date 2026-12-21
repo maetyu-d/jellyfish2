@@ -25,7 +25,12 @@ void grid(SurfaceMesh& mesh,Tissue tissue,int slices,int rows,Surface surface) {
         const auto point=surface(u,v);
         mesh.vertices.push_back({pack(point.p,int(tissue)),pack(n,point.flutter),
             {float(point.u),float(point.v),float(point.drag.x),float(point.drag.y)}});
-        if(i==slices || j==rows) continue;
+    }
+    // Traverse compact patches so adjacent rows reuse the same deformed
+    // vertices even on the 192-column shell. Keep both triangles of every cell.
+    constexpr int patch=8;
+    for(int y=0;y<rows;y+=patch) for(int x=0;x<slices;x+=patch)
+    for(int j=y;j<std::min(rows,y+patch);++j) for(int i=x;i<std::min(slices,x+patch);++i) {
         uint32_t a=first+j*(slices+1)+i, b=a+slices+1;
         mesh.indices.insert(mesh.indices.end(),{a,a+1,b,a+1,b+1,b});
     }
@@ -48,8 +53,8 @@ struct Anatomy {
 
 SurfaceMesh buildMesh(int shape,Detail detail,bool passage) {
     Anatomy a(shape);
-    int rings=detail==Detail::close?48:detail==Detail::middle?18:7;
-    int slices=detail==Detail::close?160:detail==Detail::middle?64:24;
+    int rings=detail==Detail::close?60:detail==Detail::middle?24:8;
+    int slices=detail==Detail::close?192:detail==Detail::middle?80:28;
     SurfaceMesh mesh;
     // Keep one uninterrupted skin. The lower hemisphere of a passage
     // turns back into the navigable opening around the current.
@@ -66,7 +71,50 @@ SurfaceMesh buildMesh(int shape,Detail detail,bool passage) {
     for(double fraction:{.48,.69}) {
         grid(mesh,Tissue::water,slices/2,rings,[&](double u,double v) {
             Vec3 p=a.surface(u*tau,2.*v)*fraction;
+            if(passage) {
+                // Two scalloped sleeves flare from the mouth into the
+                // chamber. Leave a continuous bore through both folds.
+                double a0=u*tau;
+                double flare=std::sin(.5*tau*v);
+                double width=.24+.34*(fraction-.48)+flare*(fraction*.39+
+                    .036*std::sin(7*a0+5*v+a.phase));
+                p=polar(width,a0,mix(.57*fraction,-.19,v));
+            }
             return Sample{p,u*tau,v+(fraction<.6?2.:0.)};
+        });
+    }
+    // Sealed inclusions embedded between the two internal membranes.
+    // Keep their positions identical when the renderer changes detail.
+    auto inclusion=[&](int k) {
+        double az=k*2.39996+a.phase;
+        return polar(.21+.12*std::sin(az*3.2),az,.20*std::cos(k*1.73+a.phase));
+    };
+    if(detail!=Detail::distant && !passage) for(int k=0;k<13;++k) {
+        double az=k*2.39996+a.phase;
+        Vec3 centre=inclusion(k);
+        double radius=.028+.052*randomUnit(73*k+shape);
+        int rows=detail==Detail::close?10:5;
+        grid(mesh,Tissue::water,2*rows,rows,[&](double u,double v){
+            Vec3 d=polar(std::sin(pi*v),tau*u,std::cos(pi*v)*1.25);
+            return Sample{centre+d*radius,u*tau,4.+v,{},az};
+        });
+        // Each inclusion trails a curved capillary to a neighbour. Carry
+        // both endpoint phases so the membrane and its tether move together.
+        int next=(k+3)%13;
+        Vec3 end=inclusion(next);
+        Vec3 tangent=unit(end-centre);
+        Vec3 side=unit(cross(tangent,{0,0,1}));
+        Vec3 normal=cross(side,tangent);
+        grid(mesh,Tissue::water,5,rows*3,[&](double u,double v) {
+            double arc=std::sin(pi*v), twist=az+4.*v;
+            Vec3 bow=side*(.056*std::cos(twist))+normal*(.081*std::sin(twist));
+            double r=.0035+.005*std::pow(1.-arc,3);
+            Vec3 p=mix(centre,end,v)+bow*arc+(side*std::cos(tau*u)+normal*std::sin(tau*u))*r;
+            // Nine is the inverse of the three-node stride modulo thirteen.
+            // Store distance along the closed circuit in the first UV.
+            double distance=(9*k)%13+v;
+            double turn=std::remainder((next-k)*2.39996,tau);
+            return Sample{p,distance,6.+v,{},az+turn*smooth(0.,1.,v)};
         });
     }
     return mesh;
@@ -157,8 +205,8 @@ const auto cycle=[] {
     for(int k=0;k<cycleSamples;++k) {
         BellStroke sum{};
         double total=0;
-        for(int j=-64;j<=64;++j) {
-            double x=j*phaseStep/.40;
+        for(int j=-96;j<=96;++j) {
+            double x=j*phaseStep/.56;
             double w=std::exp(-.5*x*x);
             const auto& s=samples[(k+j+cycleSamples)%cycleSamples];
             sum.muscle+=w*s.muscle;
@@ -191,27 +239,35 @@ SwimPose swimPose(double stroke,double drift,bool resident) {
     SwimPose pose;
     const Angle tide(drift), crossTide(.83*drift);
     auto beat=bellStroke(stroke);
-    double strokeLift=(resident?.042:.12)*beat.travel;
+    // The thick gel trails the muscle. Sample its recent history on the
+    // cyclic stroke clock so a newly visible bell is already relaxed.
+    auto trailing=bellStroke(stroke-.48);
+    auto deep=bellStroke(stroke-.96);
+    double core=.25*beat.gel+.50*trailing.gel+.25*deep.gel;
+    double envelope=.24*beat.muscle+.48*trailing.muscle+.28*deep.muscle;
+    double lip=.32*beat.rim+.48*trailing.rim+.20*deep.rim;
+    double travel=resident?beat.travel:.28*beat.travel+.48*trailing.travel+.24*deep.travel;
+    double strokeLift=(resident?.042:.12)*travel;
     for(int i=0;i<sectionCount;++i) {
         const auto& section=restSections[i];
         double skirt=section.skirt, tail=section.tail;
         double phase=stroke-.64*skirt-2.8*tail;
         // The shoulder draws in first. The trailing margin rolls inward
         // and flares past rest on release, while the crown rises under load.
-        double margin=smooth(.52,1.,skirt);
-        double squeeze=mix(beat.muscle,beat.rim,margin);
-        double radius=1.-(.058+.128*margin)*squeeze;
-        // Let the dome swell sideways on compression and rise on recoil.
-        double strain=beat.rim-beat.gel;
-        radius+=.032*strain*margin;
-        double lift=strokeLift+(1.-skirt)*(.036*beat.rim+.084*beat.gel)
-                    -.044*strain*(1.-skirt)
-                    +.055*margin*(1.-tail)*(beat.rim-beat.muscle);
+        double margin=smooth(.30,1.,skirt);
+        double squeeze=mix(envelope,lip,margin);
+        // As the lip rolls in, gel moves up into the dome. The core
+        // continues to rise briefly after the margin starts to reopen.
+        double strain=lip-core;
+        double radius=1.-(.042+.12*margin)*squeeze
+                     +.044*strain*margin+.032*lip*(1.-margin);
+        double lift=strokeLift+(1.-skirt)*(.027*lip+.104*core)
+                    +.042*margin*(1.-tail)*(lip-envelope);
         // The rim moves first. Water drag delays and attenuates the
         // contraction along the fringe, leaving the tips spread on thrust.
         double free=section.bend;
-        auto wake=tail>0 ? bellStroke(stroke-2.14*tail) : beat;
-        radius+=free*(.224*(beat.rim-wake.rim)+.095*wake.rim);
+        auto wake=tail>0 ? bellStroke(stroke-.48-2.14*tail) : beat;
+        radius+=free*(.18*(lip-wake.rim)+.085*wake.rim);
         lift=mix(lift,(resident?.042:.12)*wake.travel-.038*wake.speed,free);
         double driftStrength=1.-.32*wake.speed;
         double turn=tail*.31*tide.sinPlus(section.turn)*driftStrength;
@@ -224,7 +280,7 @@ SwimPose swimPose(double stroke,double drift,bool resident) {
         double sideways=.072*std::cos(phase)*driftStrength;
         pose[i]={{float(radius*std::cos(turn)),float(radius*std::sin(turn)),float(x),float(y)},
                  {float(lift),float(inward),float(sideways),
-                  float(drift*.39)}};
+                  float(drift*.195)}};
     }
     return pose;
 }

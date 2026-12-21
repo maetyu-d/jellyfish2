@@ -15,7 +15,7 @@ struct Habitat { double rim, swimmerScale; };
 constexpr std::array<Habitat,6> habitats{{
     {3200,1}, {300,.73}, {119,.55}, {48,.50}, {20,.46}, {8,.46}
 }};
-constexpr double playerSize=2.65, branchMax=1./20;
+constexpr double playerSize=1.83, branchMax=1./20;
 int layerIndex(Level id) {
     constexpr Level count=habitats.size();
     return int((id%count+count)%count);
@@ -60,14 +60,15 @@ double World::largestResidentRatio(const Node& parent) {
     return (i==0 ? 8.65 : 2.29*home.swimmerScale)*passageRestRim/home.rim;
 }
 const LayerPalette& layerPalette(Level id) {
-    // maetyu-d/jellyfish, src/Sea.cpp: enclosingPalette, then innerPalettes.
+    // Ink shadows unify the six chambers. Warm light is confined to
+    // the fine membrane channels and their resident colonies.
     static constexpr std::array<LayerPalette,6> palettes{{
-        {{.020,.003,.057}, {.274,.024,.630}, {.68,.24,1.00}, {.96,.17,.53}}, // Lantern Basin
-        {{.046,.012,.002}, {.650,.245,.019}, {1.00,.69,.10}, {1.00,.29,.038}}, // Amber Garden
-        {{.004,.008,.057}, {.033,.118,.770}, {.26,.52,1.00}, {.34,.21,1.00}}, // Cobalt Gloam
-        {{.014,.043,.003}, {.196,.530,.024}, {.68,1.00,.17}, {.37,.84,.035}}, // Viridian Fold
-        {{.051,.002,.018}, {.700,.027,.139}, {1.00,.21,.37}, {.91,.04,.33}}, // Carmine Deep
-        {{.002,.033,.044}, {.026,.510,.610}, {.27,1.00,.95}, {.17,.67,1.00}}  // Whirlpool
+        {{.005,.004,.022},{.082,.049,.185},{.71,.54,.84},{.76,.16,.35}},
+        {{.009,.005,.018},{.187,.046,.070},{.99,.67,.32},{.67,.13,.24}},
+        {{.002,.005,.023},{.033,.079,.205},{.48,.66,.90},{.53,.26,.70}},
+        {{.002,.012,.018},{.019,.122,.117},{.51,.78,.68},{.71,.57,.27}},
+        {{.014,.002,.011},{.207,.018,.049},{.89,.34,.39},{.83,.43,.19}},
+        {{.003,.008,.023},{.027,.088,.144},{.40,.72,.79},{.50,.34,.69}}
     }};
     return palettes[layerIndex(id)];
 }

@@ -10,7 +10,26 @@ int main() {
             for(auto i:mesh.indices) if(i>=mesh.vertices.size()) return 2;
             for(const auto& v:mesh.vertices) {
                 if(v.position.w!=int(Tissue::bell) && v.position.w!=int(Tissue::water)) return 3;
+                if(host && v.position.w==int(Tissue::water) &&
+                   std::hypot(v.position.x,v.position.y)<.23) return 8;
                 if(!std::isfinite(simd_length(v.normal.xyz))) return 4;
+            }
+        }
+        // Track the skin for several complete strokes, including phase
+        // wraps. Bound acceleration in rest radii per display second squared.
+        for(int k=0;k<12;++k) {
+            Vec3 previous{}, velocity{};
+            for(int frame=0;frame<1800;++frame) {
+                double t=frame*.72/60.;
+                auto pose=swimPose(t*.87+shape,t*.7+shape);
+                auto point=bellContact(shape,tau*k/12.,.2+.32*(k%5),pose,{});
+                auto next=(point-previous)*60.;
+                if(frame>1 && !(length(next-velocity)*60.<.13)) {
+                    std::fprintf(stderr,"Abrupt skin motion on shape %d at frame %d\n",shape,frame);
+                    return 9;
+                }
+                previous=point;
+                velocity=next;
             }
         }
         // The host aperture must still surround the navigation axis

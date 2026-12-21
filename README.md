@@ -28,7 +28,38 @@ open build/Pelagic.app
 | V | Switch between chase and first-person view |
 | F | Show / hide the current ribbons in the water (visible by default) |
 | C | Show / hide the jellyfish circuitry. Aqua pulses carry sensory input inward, and gold pulses follow each muscle contraction out to the rim |
+| G | Switch between Natural (default) and Vivid (the 2× recording look) on Metal. Speed and feedback settings stay unchanged |
+| B | Toggle recursive analogue video feedback, tracking drift, colour bleed and scanlines (Metal, on by default) |
 | T | Toggle gentle camera banking while steering (off by default) |
 | Space | Pause / resume |
 | R | Return to the starting depth |
 | Esc or ⌘Q | Quit |
+
+## Comparing Metal rendering paths
+
+The renderer builds a depth barrier from the first fully opaque combination of water layers. An enclosing membrane can see through its own wall, so it retains its separate visibility test. On GPUs with 32-wide SIMD groups, an 8×8 depth reduction also lets Metal skip fully hidden distant swimmers before mesh deformation. Open water and partially covered pixels keep their geometry.
+
+The optional timing bundle runs the same offscreen 1920×1080 turn on both paths with the detail threshold fixed at 170 pixels. It reports throughput, median frame interval, the 95th percentile and the number of frames within the 16.67 ms budget after 16 warmup frames. Run both commands in reverse order too, since sustained GPU load can change the results. Display presentation is excluded.
+
+```sh
+cmake --build build --target pelagic_timing
+build/pelagic_timing.app/Contents/MacOS/pelagic_timing
+PELAGIC_REFERENCE=1 build/pelagic_timing.app/Contents/MacOS/pelagic_timing
+```
+
+To play with the visibility passes disabled, launch with `PELAGIC_REFERENCE=1 build/Pelagic.app/Contents/MacOS/Pelagic`.
+
+
+## Native playback
+
+Pelagic renders every displayed frame directly from the simulation. When a frame takes longer than 75 ms, the simulation advances in smaller steps to keep the swimming and camera motion stable. The display rate depends on GPU throughput and window size.
+
+On Metal, the analogue feedback reveals distant giants in the trails they leave behind. Patches of verdigris, violet and sulphur yellow drift through the crimson. Press **B** for a clear view of the underlying scene.
+
+## Colony life
+
+The tide runs for 540 simulation seconds, about 12½ minutes at normal speed. It pauses with the game. During the opening migration, groups drift together and a travelling glow follows their turns. Neighbours briefly match their breathing, then recover their own rhythms. A front of marine snow passes through, a broad shadow crosses overhead, and the colonies slow into dormancy before waking together.
+
+The distant silhouettes track the next two hosts. Follow the current through the folds of each mouth to enter the colony inside. Every third basin has a budding resident. Growth follows the journey through that basin, so lingering nearby slows the separation.
+
+Water displacement uses local approximations. The five current ribbons bend around the player and route residents, suspended grains swirl around nearby swimmers, and neighbours compress the facing sides of their bells. These effects use the same positions as the colony simulation.

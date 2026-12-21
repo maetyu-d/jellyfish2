@@ -1,3 +1,4 @@
+#import <Metal/Metal.h>
 #pragma once
 
 #import <QuartzCore/CAMetalLayer.h>

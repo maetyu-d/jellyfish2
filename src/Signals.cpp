@@ -106,7 +106,7 @@ void Frame::traceBell(const Medusa& bell,double opacity) {
         Vec3 normal=bell.axes[0]*radial.x+bell.axes[1]*radial.y;
         double facing=.12+.88*smooth(-.52,.38,dot(eye,normal)+.91*axial);
         double attention=dot(bell.attention,radial);
-        double input=std::clamp(.32+.76*attention+.42*bell.received,0.,1.);
+        double input=std::clamp(.32+.76*attention+.42*bell.antennaResponse,0.,1.);
         double effort=dot(bell.drive,radial);
         double drive=std::clamp(.82*beat.muscle+.48*effort+.42*bell.emitted,0.,1.);
         double activity=sensor?input:drive;
@@ -152,27 +152,37 @@ void Frame::traceBell(const Medusa& bell,double opacity) {
             // sample a wider patch of water on the upstream side.
             double az=angle+.06;
             Vec3 root=bellContact(bell.shape,az,.73,pose,bell.flex);
-            Vec3 side{-radial.y,radial.x,0};
-            double deflection=.18*std::tanh(dot(bell.attention,side));
-            auto field=[&](double reach,double offset) {
-                double bearing=az+offset+deflection*reach;
-                double extension=reach*(.15+.105*input);
-                double radius=std::hypot(root.x,root.y)+extension;
-                return position({radius*std::cos(bearing),radius*std::sin(bearing),root.z+.46*extension});
+            Vec3 side{-std::sin(az),std::cos(az),0};
+            // Bend relative to the actual membrane contact. Rebuilding
+            // the tip from the bell centre made the stalk slide sideways
+            // as the gel sheared beneath its root.
+            Vec3 outward{std::cos(az),std::sin(az),0.};
+            double bend=.095*std::tanh(dot(bell.attention,side));
+            double reach=.16+.075*input;
+            auto field=[&](double u,double offset) {
+                double extension=u*reach;
+                Vec3 arc{std::cos(az+offset)-outward.x,std::sin(az+offset)-outward.y,0};
+                return position(root+outward*extension+side*(bend*u*u)+
+                                arc*(.82+extension)+Vec3{0,0,.46*extension});
             };
             Vec3 tip=field(1.,0);
-            line(last,tip,sense,light*.84);
-            travellingPulse([&](double u){return mix(tip,last,u);},received/.22,sense,light);
+            Vec3 joint=last;
+            for(int k=1;k<=4;++k) {
+                Vec3 next=field(k*.25,0);
+                line(joint,next,sense,light*.84);
+                joint=next;
+            }
+            travellingPulse([&](double u){return field(1.-u,0);},received/.22,sense,light);
             draw(last,last,sense,light,1.65*bead);
             draw(last,last,sense,facing*fine*.92,.66*pen,6.*bead);
             pulse(tip,sense,facing*(.62+.38*input));
-            double echo=bell.received*std::max(0.,attention);
+            double echo=bell.antennaResponse*std::max(0.,attention);
             draw(tip,tip,sense,.55*facing*echo,.58*pen,(4.+12.*(1.-echo))*bead);
-            double scan=std::sin(2.*phase+angle);
+            double scan=std::sin(phase+angle);
             double span=.115+.105*input;
             for(int sign : {-1,1}) {
                 Vec3 previous=field(1.,sign*.022);
-                int samples=std::max(2,steps/4);
+                constexpr int samples=5;
                 for(int j=1;j<=samples;++j) {
                     double u=double(j)/samples;
                     Vec3 next=field(1.,sign*mix(.022,span,u));
@@ -294,6 +304,20 @@ void Game::traceTransmissions(bool insidePlayer) {
         strength*=smooth(2.,13.,extent)*(1.-smooth(.95,1.65,extent/frame_.width));
         if(strength<.01) continue;
         if(insidePlayer) strength*=avatarBlend_;
+        // Keep the head and a fading sample of its wake in camera space.
+        for(double lag : {0.,.19}) {
+            double phase=std::max(0.,u-lag);
+            double power=strength*wave.energy*smooth(0.,.14,phase)*(lag>0?.35:1.);
+            power*=lead?std::exp(-2.7*std::max(0.,elapsed)): .45*(1.-smooth(.78,1.,u));
+            // Keep reflected light local, even when a large host sends
+            // a signal past the lens. The fine travelling trace is independent.
+            Vec3 centre=mix(a,b,phase)+bow*(4.*phase*(1.-phase));
+            double radius=1.45*std::min(ra,rb);
+            double projected=radius*camera_.focal/(centre.z*frame_.height);
+            power*=.42*(1.-smooth(.045,.14,projected));
+            if(power>.003) frame_.pulses.push_back({
+                pack(centre,radius),pack(returning?answerInk:currentInk,power)});
+        }
         Vec3 head=point(u);
         auto mark=[&](Vec3 p,Vec3 q,Vec3 tint,double amount,double r,double aperture=0.) {
             double margin=r+aperture+4.;

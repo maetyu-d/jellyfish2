@@ -1,5 +1,8 @@
+#include "Ecology.hpp"
 #include "Game.hpp"
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <cstdlib>
 
 using namespace pelagic;
@@ -12,6 +15,50 @@ static void check(bool condition,const char* message) {
 }
 
 int main() {
+    // Graphics switches must also work while paused without resetting the tide.
+    {
+        auto game=std::make_unique<Game>();
+        game->reset();
+        check(!game->controls.vivid && game->controls.analogue,"Default to Natural with feedback");
+        game->controls.paused=true;
+        unsigned epoch=0;
+        for(bool tape:{true,false}) for(bool vivid:{false,true,false}) {
+            game->controls.vivid=vivid;
+            game->controls.analogue=tape;
+            game->render(1280,720,.05,[&](const Frame& frame) {
+                if(!epoch) epoch=frame.feedbackEpoch;
+                check(frame.vivid==vivid && frame.analogue==tape,"Independent graphics toggles");
+                check(frame.waterTime==0 && frame.feedbackEpoch==epoch,"Keep the paused scene intact");
+            });
+        }
+    }
+    // A skipped draw must still advance the colony and its elastic history.
+    auto simulate=[](bool skip) {
+        auto game=std::make_unique<Game>();
+        game->reset();
+        game->controls.fixedDetail=true;
+        game->controls.right=true;
+        for(int i=0;i<12;++i) {
+            if(skip && i%3!=2) game->render(1920,1080,1./15,{});
+            else game->render(1920,1080,1./15,[](const Frame&){});
+        }
+        std::vector<SwimPose> result;
+        game->render(1920,1080,1./15,[&](const Frame& f){result=f.poses;});
+        return result;
+    };
+    auto reference=simulate(false), batched=simulate(true);
+    check(!reference.empty() && reference.size()==batched.size() &&
+          !std::memcmp(reference.data(),batched.data(),reference.size()*sizeof(SwimPose)),
+          "Skipping intermediate draw lists changed the visible membrane poses");
+
+    check(tideAt(60).migration==1 && tideAt(60).chorus==1 &&
+          tideAt(210).storm==1 && tideAt(285).shadow==1 && tideAt(390).sleep==1,
+          "Each stage of the tide should reach full strength");
+    check(tideAt(540).chorus==0 && tideAt(540).migration==0,"Quiet cycle seam");
+    Vec3 along{0,0,1}, right{1,0,0};
+    auto left=diversion({-.4,0,0},along,1,right*(-1));
+    check(left.x<0 && length(left+diversion({.4,0,0},along,1,right))<1.e-8 &&
+          length(diversion({.4,0,3},along,1,right))==0,"Split flow must reunite");
     // Simulate full reach, a sudden loss of clearance, and a release
     // during a reversal. Include one delayed frame on each return.
     for(int fps:{24,30,60,120}) {
@@ -45,6 +92,28 @@ int main() {
         }
         check(previous.x>.01,"A resident should still glide after an impulse");
     }
+    // Opposing samples must turn the antenna through the intervening
+    // angles even at low frame rates. A paused frame must hold its pose.
+    NervousSystem sensors;
+    Node probe{1,{},.1,27,false};
+    for(int i=1;i<=60;++i) {
+        sensors.begin(.05*i);
+        auto& n=sensors.bind(probe);
+        n.attentionTarget={i<=30?1.:-1.,0,0};
+        if(i==31) n.received=1.;
+        sensors.finish();
+        if(i==31) {
+            check(n.attention.x>.90 && n.antennaResponse>0 && n.antennaResponse<.03,
+                  "An abrupt reversal and pulse must ease into the sensor arms");
+            auto held=n.attention;
+            sensors.begin(.05*i);
+            sensors.bind(probe);
+            sensors.finish();
+            check(length(held-n.attention)==0,"Pausing must hold the antenna pose");
+        }
+    }
+    check(probe.nerve->attention.x<-.9,"The sensor must settle on the new direction");
+
     NervousSystem nerves;
     Node host{0,{},1.,11,true};
     host.swimAxes=bellFrame(waterUp,{1,0,0});
@@ -80,6 +149,9 @@ int main() {
     const double baseline=neighbour.excitation;
     advance(tick++);
     check(neighbour.received>0 && neighbour.excitation>baseline,"A pulse should excite the closer neighbour");
+    check(neighbour.pulseLoad>0 && neighbour.disturbance>0 &&
+          neighbour.disturbance<.02*neighbour.pulseLoad,
+          "The membrane must ease into a new pulse without a one-frame squeeze");
     check(shoal[2].nerve->received==0,"The farther neighbour should still be waiting");
     check(neighbour.relayAt>first.start+first.duration,"Relays should have a conduction delay");
     check(host.nerve->innerActivity>0 && host.nerve->motor.x>0,"An active colony should bias its host's turn");
@@ -129,10 +201,16 @@ int main() {
         water.finish();
     };
     for(int i=1;i<=160;++i) swim(i,2);
+    check(pair[0].nerve->compression.x>0 && pair[1].nerve->compression.x<0,
+          "Contact should compress opposing sides of both bells");
     double lag=pair[0].stroke-pair[1].stroke;
     check(lag>.05 && lag<.75,"Neighbours should settle into a staggered beat");
     for(int i=161;i<=170;++i) swim(i,1);
     check(pair[0].nerve->scentPull.x>0,"The departed neighbour should leave a detectable trail");
     for(int i=171;i<=270;++i) swim(i,1);
     check(length(pair[0].nerve->scentPull)==0,"Old scent must disperse and self scent must be ignored");
+    for(int i=271;i<=7800;++i) swim(i,2);
+    check(pair[0].nerve->tempo<.23,"Dormant colony should breathe slowly");
+    for(int i=7801;i<=10800;++i) swim(i,2);
+    check(pair[0].nerve->tempo>.5,"Colony should wake after the front passes");
 }

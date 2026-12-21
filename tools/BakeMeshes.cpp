@@ -26,6 +26,15 @@ int main(int argc,char** argv) {
         write(mesh.vertices.data(),mesh.vertices.size()*sizeof(SurfaceVertex));
         entry.indexOffset=uint32_t(out.tellp());
         entry.indexCount=uint32_t(mesh.indices.size());
+        // Record the contiguous shell range so Metal can specialise the
+        // expensive nearby draws without changing triangle order.
+        bool water=false;
+        for(auto index:mesh.indices) {
+            if(mesh.vertices[index].position.w==float(Tissue::bell)) {
+                if(water) return 2;
+                ++entry.shellCount;
+            } else water=true;
+        }
         if(entry.indexStride()==sizeof(uint16_t)) {
             std::vector<uint16_t> indices(mesh.indices.begin(),mesh.indices.end());
             write(indices.data(),indices.size()*sizeof(uint16_t));

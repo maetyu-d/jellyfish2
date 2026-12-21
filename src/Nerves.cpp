@@ -1,4 +1,5 @@
 #include "Nerves.hpp"
+#include "Ecology.hpp"
 #include "Medusa.hpp"
 
 namespace pelagic {
@@ -77,6 +78,7 @@ void NervousSystem::sense(const Node* host,Node* members,unsigned count,Vec3 lig
     double hostSize=host?host->scale:0.;
     double compression=host?bellStroke(host->stroke).rim:0.;
     double chorus=0;
+    const Tide tide=tideAt(now_);
     Vec3 polarity{};
     unsigned total=count+(visitor?1:0);
     auto member=[&](unsigned i)->Node& {return i<count?members[i]:*visitor;};
@@ -131,6 +133,7 @@ void NervousSystem::sense(const Node* host,Node* members,unsigned count,Vec3 lig
         senses=senses+mind.scentPull*.72;
         wish=wish+mind.scentPull*(.28+.32*mind.boldness);
         double coupling=0,weights=0;
+        Vec3 load{};
         double retention=std::exp(-sampleDt_/48.);
         for(auto& contact:mind.contacts) contact.familiarity*=retention;
         double pressure=.12+.24*dot(flow,flow)+.22*compression-.28*dot(offset,waterUp);
@@ -167,6 +170,7 @@ void NervousSystem::sense(const Node* host,Node* members,unsigned count,Vec3 lig
                 double curiosity=(.13+.62*mind.boldness+.44*known)*near;
                 double wake=near*std::max(0.,bellStroke(other.stroke).speed);
                 pressure+=.29*contact+.18*wake;
+                load=load+toward*(contact+.38*wake);
                 surprise=std::max(surprise,alarm);
                 senses=senses+toward*(near*(.38+.54*novelty)+.42*wake);
                 wish=wish+toward*(curiosity-1.18*alarm-1.68*contact-.36*wake);
@@ -195,6 +199,15 @@ void NervousSystem::sense(const Node* host,Node* members,unsigned count,Vec3 lig
             paths[1]={visitor->nerve,1.-.82*visitorNear};
         double influence=host ? (&animal==visitor?.11:.47) : .08;
         mind.rhythm=mix(mind.rhythm,influence*coupling/std::max(.30,weights),response(2.6,sampleDt_));
+        mind.pressureTarget=limited(load);
+        if(host && &animal!=visitor) {
+            // The host sets a common beat. Integrate frequency correction
+            // instead of interpolating wrapped angles at the phase seam.
+            double strength=tide.chorus*(.85+.15*parent->innerActivity);
+            double beat=.92*now_+tau*randomUnit(host->seed)-.48*dot(offset,axis);
+            mind.entrainment=strength*std::sin(beat-animal.stroke);
+            mind.sleep=tide.sleep;
+        }
         mind.pressure=std::clamp(pressure,0.,1.);
         mind.preferredLight=mix(mind.preferredLight,brightness,response(.034,sampleDt_));
         mind.habituation=mix(mind.habituation,std::max(mind.received,surprise),
@@ -206,7 +219,7 @@ void NervousSystem::sense(const Node* host,Node* members,unsigned count,Vec3 lig
         double parentPulse=parent ? parent->emitted : 0.;
         // The host's contraction compresses the surrounding water. A returning
         // volley from one side of its colony also biases its next stroke.
-        mind.attention=limited(senses+electric*1.6+inner+waterUp*(.42*mind.pressure));
+        mind.attentionTarget=limited(senses+electric*1.6+inner+waterUp*(.42*mind.pressure));
         mind.intent=limited(wish+electric*(1.5*mind.boldness-.84)+inner*.92+
                              waterUp*(.39*mind.pressure)+unit(offset)*(.36*parentPulse));
         double phase=contractionPhase(animal.stroke);
@@ -275,6 +288,7 @@ void NervousSystem::finish() {
             continue;
         }
         Vec3 direction=unit(wave.source->position-target.position);
+        target.pulseLoad=std::min(1.,target.pulseLoad+.64*wave.energy);
         target.receivedFrom=unit(target.receivedFrom*target.received+direction*wave.energy);
         target.received=std::min(1.,target.received+.88*wave.energy);
         double threshold=.35+.23*target.habituation-.12*target.boldness;
@@ -307,7 +321,29 @@ void NervousSystem::finish() {
         m.emitted=m.discharge*smooth(0.,.13,age)*std::exp(-3.8*std::max(0.,age-.13));
         m.muscleLoad=mix(m.muscleLoad,m.emitted,response(3.1,dt_));
         double pace=1.+.33*m.excitation+.14*m.innerActivity-.58*m.hesitation+m.rhythm;
-        m.tempo=mix(m.tempo,std::clamp(pace,.60,1.35),response(2.2,dt_));
+        // A sensory sample changes the load, never the skin directly.
+        // Exact two-stage relaxation for a held load keeps the initial
+        // slope continuous even when the display batches simulation steps.
+        auto relax=[&](auto target,auto& load,auto& strain,double rate) {
+            double t=rate*dt_, decay=std::exp(-t);
+            strain=target+((strain-target)+(load-target)*t)*decay;
+            load=target+(load-target)*decay;
+        };
+        // The sensor stalks flex over several samples. A pulse can still
+        // trigger a relay immediately without snapping the antenna open.
+        relax(m.attentionTarget,m.attentionLoad,m.attention,3.6);
+        relax(m.received,m.antennaLoad,m.antennaResponse,4.2);
+        relax(m.pressureTarget,m.pressureLoad,m.compression,2.25);
+        // Suspended tissue follows pressure and propulsion at different rates.
+        Vec3 force=m.motor*(-.19)+m.compression*(-.25)-m.velocity*.15;
+        force=force*(1./std::hypot(1.,length(force)/.14));
+        relax(force,m.organLoad,m.organLag,2.1);
+        relax(force,m.coreLoad,m.coreLag,.88);
+        relax(m.pulseLoad,m.pulseStrain,m.disturbance,3.2);
+        m.pulseLoad*=std::exp(-dt_*.38);
+        pace=std::clamp(pace,.60,1.35)+.42*m.entrainment-.095*m.disturbance;
+        pace=mix(pace,.19,m.sleep);
+        m.tempo=mix(m.tempo,std::clamp(pace,.18,1.48),response(1.45,dt_));
         m.phaseShift=std::remainder(m.phaseShift+dt_*(m.tempo-1.)*m.naturalRate,tau);
         Vec3 target=m.motor*(.85+.54*m.boldness);
         // Keep signal timing intact. A resident's body takes longer to

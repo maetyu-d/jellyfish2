@@ -22,11 +22,20 @@ int main(int argc,char** argv) {
         auto archive=[device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
         NSUInteger samples=[device supportsTextureSampleCount:4]?4:1;
         if(!library || !archive) { NSLog(@"Could not prepare ocean shaders: %@",error); return 1; }
-        for(Stage stage : {Stage::medusa,Stage::currents,Stage::composite,Stage::sky,
-                           Stage::resident,Stage::nearby,Stage::nearbyResident,Stage::signals}) {
-            auto pipeline=oceanPipeline(library,stage,samples);
+        for(Stage stage : {Stage::medusa,Stage::currents,Stage::composite,Stage::analogue,Stage::sky,
+                           Stage::resident,Stage::nearby,Stage::nearbyResident,Stage::water,
+                           Stage::scattering,Stage::hostShell,Stage::hostWater,Stage::signals,Stage::visibility}) {
+            auto pipeline=oceanPipeline(library,stage,samples,true);
             if(!pipeline || ![archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&error]) {
                 NSLog(@"Could not bake ocean pipeline: %@",error);
+                return 1;
+            }
+        }
+        for(NSString* name in @[@"reduceWalls",@"compactShoals"]) {
+            auto d=[MTLComputePipelineDescriptor new];
+            d.computeFunction=[library newFunctionWithName:name];
+            if(!d.computeFunction || ![archive addComputePipelineFunctionsWithDescriptor:d error:&error]) {
+                NSLog(@"Could not bake visibility kernel: %@",error);
                 return 1;
             }
         }

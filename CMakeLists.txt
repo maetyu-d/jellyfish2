@@ -56,3 +56,15 @@ add_custom_command(TARGET Pelagic POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${shader_resources}" "$<TARGET_BUNDLE_CONTENT_DIR:Pelagic>/Resources"
     COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:Pelagic>"
     VERBATIM)
+
+# Opt-in offscreen timing uses the same baked assets as the signed app.
+add_executable(pelagic_timing MACOSX_BUNDLE EXCLUDE_FROM_ALL tools/FrameTiming.mm src/MetalPainter.mm)
+add_dependencies(pelagic_timing Pelagic)
+set_target_properties(pelagic_timing PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+target_compile_options(pelagic_timing PRIVATE -fobjc-arc)
+target_link_libraries(pelagic_timing PRIVATE pelagic_world "-framework AppKit" "-framework QuartzCore" "-framework Metal")
+set_property(TARGET pelagic_timing APPEND PROPERTY LINK_DEPENDS "${shader_stamp}" "${mesh_archive}")
+add_custom_command(TARGET pelagic_timing POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "$<TARGET_BUNDLE_CONTENT_DIR:Pelagic>/Resources"
+            "$<TARGET_BUNDLE_CONTENT_DIR:pelagic_timing>/Resources"
+    VERBATIM)

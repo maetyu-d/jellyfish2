@@ -28,8 +28,8 @@ using namespace pelagic;
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect bounds=self.bounds;
     NSColor *ink=[NSColor colorWithSRGBRed:.035 green:.028 blue:.10 alpha:1];
-    NSGradient *shade=[[NSGradient alloc] initWithStartingColor:[ink colorWithAlphaComponent:.90]
-                                                    endingColor:[ink colorWithAlphaComponent:.18]];
+    NSGradient *shade=[[NSGradient alloc] initWithStartingColor:[ink colorWithAlphaComponent:.72]
+                                                    endingColor:[ink colorWithAlphaComponent:.05]];
     [shade drawInRect:bounds angle:90];
     CGFloat inset=std::clamp(NSWidth(bounds)*.067,24.,108.);
     CGFloat bottom=std::clamp(NSHeight(bounds)*.10,22.,92.);
@@ -163,20 +163,21 @@ using namespace pelagic;
 - (void)tick:(id)sender {
     (void)sender;
     if (!(self.window.occlusionState & NSWindowOcclusionStateVisible)) { _last=0; return; }
-    if (_framePending) return;
     NSSize size=self.bounds.size;
     if (size.width<1 || size.height<1) return;
-    double now=CACurrentMediaTime(), elapsed=_last?now-_last:.0167;
-    _last=now;
+    double now=CACurrentMediaTime();
     if (!NSEqualSizes(size,_surfaceSize)) {
         _surfaceSize=size;
         _dirty=YES;
     }
+    if(_framePending) return;
+    double elapsed=_last?now-_last:.0167;
+    _last=now;
     if (_controls.paused && !_dirty && !_lookSettling) return;
 
     Controls input=_controls;
     // Hold the opening station while the bells, their residents and the water move.
-    if (_title) input.speed=0;
+    if (_title) { input.speed=0; input.analogue=true; }
     BOOL reset=_resetPending;
     MetalPainter *metal=_metal;
     _resetPending=NO;
@@ -192,7 +193,13 @@ using namespace pelagic;
             }
             Image image;
             BOOL submitted=YES;
-            game.render(size.width,size.height,elapsed,[&](const Frame& frame) {
+            // Keep slow frames on the same simulation clock. Only the final
+            // step builds geometry, and every presented image is a fresh render.
+            double duration=std::clamp(elapsed,0.,.25);
+            int steps=std::max(1,int(std::ceil(duration/.075)));
+            double step=duration/steps;
+            for(int i=1;i<steps;++i) game.render(size.width,size.height,step,{});
+            game.render(size.width,size.height,step,[&](const Frame& frame) {
                 if(metal) {
                     submitted=[metal draw:frame];
                     return;
@@ -237,10 +244,10 @@ using namespace pelagic;
         case 'd': c.right=true; break;
         case 'w': c.up=true; break;
         case 's': c.down=true; break;
-        case NSLeftArrowFunctionKey:  c.look(-.08,0); break;
-        case NSRightArrowFunctionKey: c.look(.08,0); break;
-        case NSUpArrowFunctionKey:    c.look(0,.08); break;
-        case NSDownArrowFunctionKey:  c.look(0,-.08); break;
+        case NSLeftArrowFunctionKey:  c.look(-.048,0); break;
+        case NSRightArrowFunctionKey: c.look(.048,0); break;
+        case NSUpArrowFunctionKey:    c.look(0,.048); break;
+        case NSDownArrowFunctionKey:  c.look(0,-.048); break;
         case '-': case '_': c.speed=std::max(.02,c.speed/1.25); break;
         case '=': case '+': c.speed=std::min(3.,c.speed*1.25); break;
         case '[': c.fieldOfView=std::max(65.,c.fieldOfView-2); break;
@@ -254,6 +261,8 @@ using namespace pelagic;
         case 'v': if (!event.isARepeat) c.avatar=!c.avatar; break;
         case 'f': if (!event.isARepeat) c.showCurrents=!c.showCurrents; break;
         case 'c': if (!event.isARepeat) c.showSignals=!c.showSignals; break;
+        case 'g': if (!event.isARepeat) c.vivid=!c.vivid; break;
+        case 'b': if (!event.isARepeat) c.analogue=!c.analogue; break;
         case 't': if (!event.isARepeat) c.steeringBank=!c.steeringBank; break;
         default: return;
     }
@@ -279,7 +288,8 @@ using namespace pelagic;
 }
 - (void)mouseMoved:(NSEvent *)event {
     if (_title || !NSApp.isActive || !self.window.isKeyWindow) return;
-    _controls.look(event.deltaX*.003,-event.deltaY*.003);
+    constexpr double sensitivity=.00144;
+    _controls.look(event.deltaX*sensitivity,-event.deltaY*sensitivity);
     _dirty=YES;
 }
 - (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }

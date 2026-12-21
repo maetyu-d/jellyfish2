@@ -52,8 +52,9 @@ struct Medusa {
     Vec3 longBend{};
     Float4 flex{};
     Vec3 attention{}, drive{};
-    double received=0, emitted=0, chorus=0;
+    double received=0, emitted=0, chorus=0, antennaResponse=0;
     double passAge=10, answerAge=10, answerAngle=0;
+    Float4 organ{}, core{};
     SwimPose pose() const;
 };
 

@@ -9,9 +9,10 @@
 namespace pelagic {
 constexpr double driftSpeed = .35/3;
 struct Controls {
-    double speed = driftSpeed, fieldOfView = 76;
+    double speed = driftSpeed, fieldOfView = 84;
     bool left=false, right=false, up=false, down=false;
     double yaw = 0, pitch = 0;
+    bool fixedDetail=false, analogue=true, vivid=false;
     bool paused = false, steeringBank = false, showCurrents = true, showSignals = true, avatar = true;
     void look(double dx, double dy) {
         yaw = std::remainder(yaw+dx,tau);
@@ -23,8 +24,17 @@ struct CurrentVertex {
     Float4 positionPhase, tintAcross;
 };
 
+struct PulseLight { Float4 centreRadius, radiance; };
 struct Frame {
+    std::vector<PulseLight> pulses;
     double width=0, height=0, focal=0, nearPlane=.025;
+    double waterTime=0, openWater=0;
+    bool analogue=true, vivid=false;
+    unsigned feedbackEpoch=0;
+    Float4 tide{};
+    Float4 giants[2]{}, horizon[3]{};
+    double shadow=0;
+    Vec3 upInView{};
     Vec3 light, waterCentre, waterEdge, fog;  // Normalised RGB for this camera depth.
     std::vector<Medusa> animals;
     std::vector<SwimPose> poses;
@@ -54,6 +64,7 @@ public:
         return std::abs(std::remainder(controls.yaw-yaw_,tau))>1.e-5 || std::abs(controls.pitch-pitch_)>1.e-5 ||
                std::abs(yawVelocity_)+std::abs(pitchVelocity_)>1.e-4;
     }
+    // An empty draw callback advances the same simulation without building draw lists.
     void render(double width, double height, double elapsed,
                 const std::function<void(const Frame&)>& draw);
 private:
@@ -68,6 +79,7 @@ private:
     World world_;
     NervousSystem nerves_;
     Frame frame_;
+    std::array<Vec3,3> horizon_{};
     // View-dependent poses for signal endpoints. Rebuilt on every draw,
     // including camera moves while the simulation clock is paused.
     std::unordered_map<const Nerve*,size_t> signalBells_;
@@ -75,6 +87,9 @@ private:
     double yaw_=0, pitch_=0, avatarBlend_=1;
     double bank_=0, yawVelocity_=0, pitchVelocity_=0, viewVelocity_=0;
     PathOffset pathOffset_;
+    struct Mote { Vec3 point,velocity; };
+    std::array<Mote,1500> motes_;
+    void suspendedMatter(double dt);
     Vec3 focus_,focusVelocity_,push_,pushVelocity_;
     double zoom_=1,zoomVelocity_=0;
     Vec3 aimVelocity_, tracking_, trackingVelocity_;
@@ -131,6 +146,7 @@ private:
     struct CurrentLane { double wave, side, lift, sideVelocity, liftVelocity; };
     static CurrentLane currentLane(double depth,double time,int lane);
     void ribbon();
+    bool buildDrawLists_=true;
     void colonies();
     void visit(const Node& node, double lineageFade);
     void children(const Node& node, double lineageFade);

@@ -1,3 +1,4 @@
+#include "Ecology.hpp"
 #include "Game.hpp"
 #include <chrono>
 
@@ -58,7 +59,11 @@ void PathOffset::follow(Vec3 target,double elapsed) {
 }
 
 void Game::reset() {
+    ++frame_.feedbackEpoch;
+    horizon_={};
     pathOffset_={};
+    for(unsigned i=0;i<motes_.size();++i)
+        motes_[i]={{14*randomUnit(i*3+1)-7,14*randomUnit(i*3+2)-7,14*randomUnit(i*3+3)-7},{}};
     focus_=focusVelocity_=push_=pushVelocity_={};
     zoom_=1; zoomVelocity_=0;
     yawVelocity_=pitchVelocity_=viewVelocity_=0;
@@ -108,10 +113,12 @@ void Game::update(double elapsed) {
         double propulsion=1.+.055*bellStroke(swimStroke_).speed;
         depth_+=dt*currentSpeed_*current*propulsion*mix(1.,.012,lingerWeight_)/11;
     }
-    lod_=mix(lod_,lodTarget_,paused?1:ease(.20));
-    followTarget(yaw_,yawVelocity_,yaw_+std::remainder(controls.yaw-yaw_,tau),15.,elapsed);
+    lod_=mix(lod_,controls.fixedDetail?170.:lodTarget_,paused?1:ease(.20));
+    // Both axes settle to 95% in about 0.6 seconds.
+    constexpr double lookRate=8.;
+    followTarget(yaw_,yawVelocity_,yaw_+std::remainder(controls.yaw-yaw_,tau),lookRate,elapsed);
     yaw_=std::remainder(yaw_,tau);
-    followTarget(pitch_,pitchVelocity_,controls.pitch,15.,elapsed);
+    followTarget(pitch_,pitchVelocity_,controls.pitch,lookRate,elapsed);
     if(paused) {
         avatarBlend_=controls.avatar?1.:0.;
         viewVelocity_=0;
@@ -142,7 +149,7 @@ void Game::update(double elapsed) {
     double approach=smooth(.10,.35,fraction)*(1.-smooth(.86,.99,fraction));
     Vec3 chaseDirection=unit(mix(lookAhead,toHabitat,approach));
     chaseDirection=unit(chaseDirection+waterUp*(.38*approach));
-    double follow=2.27;
+    double follow=4.18;
     double station=world_.trailingDepth(depth_,follow);
     Route chase=world_.routeAt(station);
     Vec3 railLens=chase.centre-acrossMouth(station,chase.normal)*(.48*chase.swimmerSize);
@@ -237,6 +244,7 @@ void Game::populate(const Node& node,Residents& residents) {
     const double tipFlow=(eddy-hostTide(node,time_-1.15))/1.15;
     const Vec3 waterCentre=node.main?water.position:
         node.position+axes[2]*(node.scale*residentStrokeLift(node.stroke));
+    const auto tide=tideAt(time_);
     for (unsigned i=node.main?1:0; i<layout.size(); ++i) {
         Node resident=World::child(node,layout[i],i);
         auto& nerve=nerves_.bind(resident);
@@ -336,7 +344,10 @@ void Game::populate(const Node& node,Residents& residents) {
         // body lengths. Limit its reach using the native bell radius.
         double sweep=length(tangent)*(node.main?.014:.040)/layout[i].ratio;
         tangent=tangent*(1./std::hypot(1.,sweep/.65));
-        Vec3 offset=home+tangent*eddy+loop*excursion;
+        double wave=.5+.5*std::sin(.095*time_-5.*dot(home,axes[0]));
+        Vec3 shoal=axes[0]*std::cos(.052*time_)+axes[1]*std::sin(.052*time_);
+        Vec3 offset=home+tangent*eddy+loop*(excursion*(1.-.83*tide.sleep))
+                    +shoal*(tide.migration*excursion*(1.+wave));
         Vec3 localFlow{dot(tangent,x),dot(tangent,y),0};
         double scaleRatio=std::min(28.,node.scale/nerve.radius);
         resident.midBend=resident.midBend+localFlow*(midFlow*scaleRatio*.65);
@@ -352,8 +363,28 @@ void Game::populate(const Node& node,Residents& residents) {
             double band=optics::lightBand(pack(local).xyz,float(phaseOfBell),float(time_*.70+phaseOfBell));
             illumination=mix(illumination,.58+.52*glow+.88*band,observation);
         }
-        resident.waterLight=illumination;
+        resident.waterLight=illumination*(1.+.56*wave*tide.migration-.48*tide.sleep);
         residents.nodes[residents.count++]=resident;
+    }
+    // A bud stays attached through the first part of growth. Its stable
+    // identity survives rebasing and it remains a resident after release.
+    if(node.main && node.id%3==0 && residents.count && residents.count<residents.nodes.size()) {
+        double age=depth_-node.id;
+        double growth=smooth(.81,.94,age);
+        if(growth<.002) return;
+        const Node& parent=residents.nodes[0];
+        Node bud=World::child(node,{{},.01},51);
+        bud.scale=parent.scale*.43*growth;
+        bud.swimAxes=parent.swimAxes;
+        bud.position=parent.position+parent.swimAxes[0]*
+            (parent.scale*(.72+.88*growth+.75*smooth(.90,1.24,age)));
+        auto& brain=nerves_.bind(bud);
+        brain.radius=parent.nerve->radius*.43*growth;
+        brain.naturalRate=.94;
+        brain.resident=true;
+        bud.stroke=time_*.94+brain.phaseShift;
+        bud.waterLight=parent.waterLight;
+        residents.nodes[residents.count++]=bud;
     }
 }
 void Game::senseResidents(const Node& host,Residents& residents,Node* visitor) {
@@ -379,7 +410,7 @@ void Game::children(const Node& node,double fade) {
         populate(node,local);
         senseResidents(node,local);
     }
-    if(controls.showSignals) traceScent(node,fade);
+    if(buildDrawLists_ && controls.showSignals) traceScent(node,fade);
     for (unsigned i=0;i<colony->count;++i) visit(colony->nodes[i],fade);
 }
 
@@ -568,7 +599,7 @@ void Game::visit(const Node& node,double fade) {
     Vec3 p=camera_.transform(node.position);
     double rad=node.scale/camera_.scale, dist=length(p);
     if (!camera_.visible(p,rad*bodyBound)) return;
-    if (camera_.focal*rad/std::max(camera_.nearPlane,dist)>residentPixelCutoff) jelly(node,fade);
+    if (buildDrawLists_ && camera_.focal*rad/std::max(camera_.nearPlane,dist)>residentPixelCutoff) jelly(node,fade);
     if (camera_.focal*rad*maxNestedResident/std::max(camera_.nearPlane,dist-rad)>residentPixelCutoff) children(node,fade);
 }
 void Game::colonies() {
@@ -577,7 +608,7 @@ void Game::colonies() {
         const Node& node=hosts_.at(i-firstColony_);
         Vec3 p=camera_.transform(node.position);
         double rad=node.scale/camera_.scale;
-        if (camera_.visible(p,rad*bodyBound)) jelly(node,1);
+        if (buildDrawLists_ && camera_.visible(p,rad*bodyBound)) jelly(node,1);
         // A resident displaced around the current can extend beyond the
         // host silhouette. Cull these cached residents on their own bounds.
         double fade=smooth(-3.8,-2.8,i-depth_);
@@ -593,7 +624,10 @@ Game::CurrentEdge Game::currentEdge(Vec3 centre,Vec3 tangent,double width,Vec3 l
     double radius=width/camera_.scale;
     double pixel=std::max(p.z,camera_.nearPlane)/camera_.focal;
     double spread=std::max(radius,.85*pixel);
-    light=light*(radius/spread*smooth(camera_.nearPlane,4*camera_.nearPlane,length(p)));
+    // Fade a ribbon as it approaches the eye, before a single luminous
+    // crest can cover the entire view.
+    double closeFade=smooth(3.,10.,length(p)/spread);
+    light=light*(closeFade*radius/spread*smooth(camera_.nearPlane,4*camera_.nearPlane,length(p)));
     return {{{pack(p-side*spread,phase),pack(light,-1)}, {pack(p+side*spread,phase),pack(light,1)}}};
 }
 
@@ -611,6 +645,79 @@ Game::CurrentLane Game::currentLane(double depth,double time,int lane) {
     double side=2.*wave+time*.14, lift=wave-time*.10;
     return {wave,(lane-2)*.66+.19*std::sin(side),-.86+.35*std::cos(lift),
             .19*.14*std::cos(side),.35*.10*std::sin(lift)};
+}
+
+// Advect marine snow in a volume moving with the path. Body units
+// keep the flow continuous across changes of habitat scale and origin.
+void Game::suspendedMatter(double dt) {
+    double storm=tideAt(time_).storm;
+    Vec3 drift=pathOffset_.velocity;
+    double size=route_.swimmerSize;
+    Vec3 centre=route_.widthAxis*pathOffset_.position.x+route_.normal*pathOffset_.position.y;
+    Vec3 motion=route_.widthAxis*drift.x+route_.normal*drift.y+route_.tangent*.46;
+    double jet=bellStroke(swimStroke_).speed;
+    // Only neighbours intersecting the local volume can displace its snow.
+    struct Swimmer { Vec3 p,axis; double radius,stroke; };
+    std::array<Swimmer,400> nearby;
+    unsigned count=0;
+    for(const auto& group:railColonies_) for(unsigned k=0;k<group.count;++k) {
+        const auto& fish=group.nodes[k];
+        Vec3 p=(fish.position-railBody_)*(1./size);
+        double radius=fish.scale/size;
+        if(radius>.12 && radius<4. && length(p)<7.+2.*radius)
+            nearby[count++]={p,fish.swimAxes[2],radius,bellStroke(fish.stroke).speed};
+    }
+    for(unsigned i=0;i<motes_.size();++i) {
+        auto& m=motes_[i];
+        Vec3 d=m.point-centre;
+        double r=length(d);
+        Vec3 outward=unit(d);
+        double wake=dot(d,route_.tangent);
+        Vec3 radial=d-route_.tangent*wake;
+        double eddy=std::exp(-.74*dot(radial,radial))*smooth(-4.,-.9,wake)*(1.-smooth(-.8,.35,wake));
+        Vec3 flow=route_.tangent*(-.46)+Vec3{.11*std::sin(m.point.y+time_*.21),
+            .09*std::cos(m.point.z*.7-time_*.15),.07*std::sin(m.point.x-time_*.12)};
+        flow=flow+cross(route_.tangent,radial)*(.11*storm)+route_.normal*(.32*storm);
+        flow=flow+outward*((.56+.22*jet+dot(motion,outward))*(1.-smooth(.86,1.85,r)))
+             +cross(route_.tangent,radial)*(.48*eddy)+motion*(.49*eddy);
+        for(unsigned k=0;k<count;++k) {
+            const auto& fish=nearby[k];
+            Vec3 delta=m.point-fish.p;
+            if(dot(delta,delta)>4.*fish.radius*fish.radius) continue;
+            double influence=1.-smooth(.65,2.,length(delta)/fish.radius);
+            Vec3 normal=unit(delta);
+            double inward=std::min(0.,dot(flow,normal));
+            flow=flow+(normal*(.22-inward)+fish.axis*(.24*fish.stroke)
+                +cross(fish.axis,normal)*.32)*influence;
+        }
+        m.velocity=mix(m.velocity,flow,-std::expm1(-2.6*dt));
+        m.point=m.point+m.velocity*dt;
+        for(auto c:{&m.point.x,&m.point.y,&m.point.z}) *c-=14.*std::round(*c/14.);
+        if(!buildDrawLists_) continue;
+        double fade=1.-smooth(4.8,6.9,length(m.point));
+        if(fade<=0) continue;
+        Vec3 p=camera_.transform(railBody_+m.point*size);
+        double z=p.z*camera_.scale/size;
+        if(z<.35 || !camera_.visible(p,0)) continue;
+        auto point=camera_.project(p);
+        double grain=randomUnit(i+8772);
+        double opacity=fade*smooth(.35,1.4,z)*(.18+.42*grain)*smooth(.65,1.,r);
+        Vec3 q{point.x,point.y,length(p)};
+        double radius=std::clamp((.46+1.08*grain)*frame_.height/900.*3./z,.34,2.1);
+        // Nearby swimmers reveal suspended grains in their own colours.
+        Vec3 tint{.55,.70,.78};
+        double light=0.;
+        for(const auto& emitter:frame_.pulses) {
+            Vec3 d=p-unpack(emitter.centreRadius.xyz);
+            double r2=emitter.centreRadius.w*emitter.centreRadius.w;
+            double energy=emitter.radiance.w*(1.-smooth(0.,6.*r2,dot(d,d)));
+            tint=mix(tint,unpack(emitter.radiance.xyz),std::min(1.,energy*2.));
+            light+=energy;
+        }
+        opacity*=1.+1.35*storm;
+        opacity*=.80-.40*frame_.openWater+.88*std::min(1.,light);
+        frame_.signals.push_back({pack(q,radius),pack(q),pack(tint,opacity)});
+    }
 }
 
 void Game::ribbon() {
@@ -655,9 +762,29 @@ void Game::ribbon() {
         double lip=std::floor(d+.5);
         const auto palette=paletteAtDepth(lip-1+smooth(-.08,.08,d-lip));
         double fade=smooth(-.45,-.31,along)*(1.-smooth(1.2,1.8,along));
+        // Share a conservative broad phase across the five streamlines.
+        std::array<const Node*,400> obstacles;
+        unsigned obstacleCount=0;
+        for(const auto& group:railColonies_) for(unsigned j=0;j<group.count;++j) {
+            const Node& fish=group.nodes[j];
+            Vec3 gap=route.centre-fish.position;
+            double reach=2.5*fish.scale+8.*route.swimmerSize;
+            if(dot(gap,gap)<reach*reach) obstacles[obstacleCount++]=&fish;
+        }
         for(int lane=0;lane<lanes;++lane) {
             auto stream=currentLane(d,time_,lane);
             Vec3 p=route.centre+(route.widthAxis*stream.side+route.normal*stream.lift)*route.swimmerSize;
+            Vec3 deflection{};
+            Vec3 side=route.widthAxis*(lane%2?1.:-1.);
+            auto divert=[&](const Node& fish) {
+                Vec3 gap=p-fish.position;
+                double radius=fish.scale;
+                if(dot(gap,gap)<6.25*radius*radius)
+                    deflection=deflection+diversion(gap,route.tangent,radius,side);
+            };
+            divert(avatar_);
+            for(unsigned j=0;j<obstacleCount;++j) divert(*obstacles[j]);
+            p=p+deflection*(route.swimmerSize/std::hypot(route.swimmerSize,length(deflection)));
             Vec3 tint=mix(palette.bright,palette.contrast,.19+.14*std::sin(stream.wave));
             tint=mix(tint,{.88,.98,1.},.36);
             double phase=base+course.travel[index]+wrap(-time_*.22+lane*.37,1.);
@@ -741,9 +868,32 @@ void Frame::binSkies() {
 void Game::render(double width,double height,double elapsed,
                   const std::function<void(const Frame&)>& draw) {
     auto start=std::chrono::steady_clock::now();
+    buildDrawLists_=bool(draw);
     frame_.width=camera_.width=width;
     frame_.height=camera_.height=height;
     update(std::clamp(elapsed,0.,.075));
+    frame_.waterTime=time_;
+    frame_.analogue=controls.analogue;
+    frame_.vivid=controls.vivid;
+    // Let the mid-channel darken gradually between successive habitats.
+    double transit=depth_-std::floor(depth_);
+    frame_.openWater=smooth(.06,.34,transit)*(1.-smooth(.62,.89,transit));
+    // Project the same current that bends the avatar into image coordinates.
+    Vec3 bend=playerFlow(0.);
+    Vec3 tide=avatar_.swimAxes[0]*bend.x+avatar_.swimAxes[1]*bend.y;
+    frame_.tide=pack({dot(tide,camera_.right),-dot(tide,camera_.up),dot(tide,camera_.forward)});
+    for(int k=0;k<2;++k) {
+        const Node& host=hosts_[5+k];
+        frame_.giants[k]=pack(camera_.transform(host.position),host.scale/camera_.scale);
+    }
+    // A fixed offshore bearing survives the world rebasing at each mouth.
+    if(length(horizon_[2])<.5) horizon_={camera_.right,camera_.up,camera_.forward};
+    for(int k=0;k<3;++k) {
+        Vec3 v=horizon_[k];
+        frame_.horizon[k]=pack({dot(v,camera_.right),dot(v,camera_.up),dot(v,camera_.forward)});
+    }
+    frame_.shadow=tideAt(time_).shadow;
+    frame_.upInView={dot(waterUp,camera_.right),dot(waterUp,camera_.up),dot(waterUp,camera_.forward)};
     frame_.focal=camera_.focal;
     frame_.nearPlane=camera_.nearPlane;
     const Vec3 sun=unit({-.44,.64,-.63});
@@ -757,6 +907,7 @@ void Game::render(double width,double height,double elapsed,
     frame_.skies.clear();
     frame_.currents.clear();
     frame_.signals.clear();
+    frame_.pulses.clear();
     signalBells_.clear();
     colonies();
     // Keep nearby hosts' colonies active behind the viewer as well. Their
@@ -768,7 +919,12 @@ void Game::render(double width,double height,double elapsed,
         populate(host,local);
         senseResidents(host,local);
     }
-    if(controls.showSignals) traceTransmissions(false);
+    if(buildDrawLists_ && controls.showSignals) traceTransmissions(false);
+    suspendedMatter(controls.paused?0.:std::clamp(elapsed,0.,.075)*.72);
+    if(!buildDrawLists_) {
+        nerves_.finish();
+        return;
+    }
     frame_.residentSignals=frame_.signals.size();
     if (controls.showCurrents) ribbon();
     playerColony();
@@ -778,6 +934,6 @@ void Game::render(double width,double height,double elapsed,
     frame_.binSkies();
     draw(frame_);
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    tune(elapsed,ms);
+    if(!controls.fixedDetail) tune(elapsed,ms);
 }
 } // namespace pelagic

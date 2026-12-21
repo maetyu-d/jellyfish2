@@ -61,14 +61,19 @@ inline float sectionIndex(Vertex v) {
     return min(float(sectionCount-1),max(0.f,(v.position.z-lag-sectionBottom)*sectionRate));
 }
 
-inline Skin skin(Vertex v, Section a, Section b,float t,float4 flex) {
+inline Skin skin(Vertex v, Section a, Section b,float t,float4 flex,float4 organ={},float4 core={}) {
     float4 m=a.radial+(b.radial-a.radial)*t, w=a.current+(b.current-a.current)*t;
     float4 dm=(b.radial-a.radial)*sectionRate, dw=(b.current-a.current)*sectionRate;
     float x=v.position.x,y=v.position.y,z=v.position.z;
     float u=v.coord.z,vv=v.coord.w;
     float3 p={m.x*x-m.y*y+m.z+u*w.y+vv*w.z,
               m.y*x+m.x*y+m.w+.75f*(vv*w.y-u*w.z), z+w.x};
-    if(v.position.w!=5.f) p+=v.normal.xyz*(v.normal.w*w.w);
+    if(v.position.w==6.f && v.coord.y>=4.f) {
+        float az=v.normal.w;
+        float4 shift=organ+(core-organ)*(.5f+.5f*sin(az));
+        p+=float3{shift.x,shift.y,shift.z};
+        p+=float3{.050f*sin(w.w+az),.042f*cos(1.24f*w.w+az),.063f*sin(.78f*w.w-az)};
+    }
     // Four independently driven sectors pull the nearest margin in and up.
     // Apply the same deformation to the lip, strand roots and nerve contacts.
     float sx=x>0.f?flex.x:flex.y, sy=y>0.f?flex.z:flex.w;
@@ -85,15 +90,24 @@ inline Skin skin(Vertex v, Section a, Section b,float t,float4 flex) {
     // sensory contacts together. Apply each inverse transpose to the normal.
     float3 n={nx+tilt*sx*x,ny+tilt*sy*y,nz};
     float phase=w.w;
-    float angle=3.8f*p.y+2.5f*p.z+phase;
+    float angle=3.25f*p.y+2.2f*p.z+phase;
     p.x+=.175f*sin(angle);
-    n.yz-=float2{3.8f,2.5f}*(.175f*cos(angle)*n.x);
-    angle=3.6f*p.z-2.7f*p.x-.83f*phase;
+    n.yz-=float2{3.25f,2.2f}*(.175f*cos(angle)*n.x);
+    angle=3.15f*p.z-2.35f*p.x-.83f*phase;
     p.y+=.155f*sin(angle);
-    n.zx-=float2{3.6f,-2.7f}*(.155f*cos(angle)*n.y);
-    angle=3.9f*p.x+2.3f*p.y+.67f*phase;
+    n.zx-=float2{3.15f,-2.35f}*(.155f*cos(angle)*n.y);
+    angle=3.35f*p.x+2.05f*p.y+.67f*phase;
     p.z+=.14f*sin(angle);
-    n.xy-=float2{3.9f,2.3f}*(.14f*cos(angle)*n.z);
+    n.xy-=float2{3.35f,2.05f}*(.14f*cos(angle)*n.z);
+    // A travelling pressure ridge with a soft depression behind it.
+    // The two transverse shears have unit determinant, preserving volume.
+    angle=4.5f*p.y-2.85f*p.z-.74f*phase;
+    float ridge=sin(angle);
+    p.x+=.055f*ridge*(.72f+.28f*ridge*ridge);
+    n.yz-=float2{4.5f,-2.85f}*(.055f*(.72f+.84f*ridge*ridge)*cos(angle)*n.x);
+    angle=4.1f*p.x+2.7f*p.y-1.19f*phase;
+    p.z+=.058f*cos(angle);
+    n.xy+=float2{4.1f,2.7f}*(.058f*sin(angle)*n.z);
     return {p,direction(n)};
 }
 
@@ -227,7 +241,7 @@ inline float3 skyEnvironment(BellSky s,SkyHit hit,float pixelAngle) {
     float3 cloudPos=sky*4.7f+s.light.xyz;
     float cloud=cloudNoise(cloudPos,seed);
     float fine=1.f-ease(.02f,.10f,footprint);
-    float knots=fine*(cloudNoise(cloudPos*3.6f,seed^0xa7983bu)-.5f);
+    float knots=fine>0.f?fine*(cloudNoise(cloudPos*3.6f,seed^0xa7983bu)-.5f):0.f;
     float latitude=dot(sky,s.light.xyz)*.74f+.32f*sky.y+.40f*(cloud-.5f);
     float bank=exp(-8.f*latitude*latitude);
     float dustLane=latitude+.10f*(cloud-.5f)+.08f*knots;
@@ -329,16 +343,20 @@ inline SkyLayers resolveSky(PELAGIC_BUFFER BellSky* skies,PELAGIC_BUFFER unsigne
     float previous=0.f,remaining=1.f;
     unsigned previousIndex=0;
     for(unsigned layer=0;layer<tile.count && remaining>.0005f;++layer) {
+        // Only search again if another eligible wall was found or the
+        // sorted distance bound left part of the tile unexamined.
+        bool more=false;
         unsigned selected=0;
         SkyHit nearest{};
         for(unsigned i=0;i<tile.count;++i) {
             unsigned index=indices[tile.start+i];
             PELAGIC_BUFFER BellSky& s=skies[index];
-            if(nearest.coverage>0.f && s.minDistance>nearest.distance) break;
+            if(nearest.coverage>0.f && s.minDistance>nearest.distance) { more=true; break; }
             if(ndc.x<s.rect.x || ndc.y<s.rect.y || ndc.x>s.rect.z || ndc.y>s.rect.w) continue;
             SkyHit hit=intersectSky(s,ray);
             if(hit.coverage<=0.f || hit.distance<previous ||
                (hit.distance==previous && index<=previousIndex)) continue;
+            more |= nearest.coverage>0.f;
             if(nearest.coverage==0.f || hit.distance<nearest.distance ||
                (hit.distance==nearest.distance && index<selected)) { nearest=hit; selected=index; }
         }
@@ -355,6 +373,7 @@ inline SkyLayers resolveSky(PELAGIC_BUFFER BellSky* skies,PELAGIC_BUFFER unsigne
         result.weight[slot]+=weight;
         remaining*=1.f-nearest.coverage;
         previous=nearest.distance;
+        if(!more) break;
         previousIndex=selected;
     }
     for(unsigned k=0;k<4;++k) if(result.weight[k]>0.f) result.distance[k]/=result.weight[k];
@@ -410,19 +429,34 @@ inline float strandWave(float phase,float span,float offset) {
 }
 inline float surfaceRelief(float2 uv,float2 footprint,int tissue,float lobes,float phase) {
     const float a=uv.x,t=uv.y;
+    float span=46.f*(footprint.x+footprint.y);
+    if(span>=3.141593f || (tissue==6 && t>=6.f)) return 1.f;
     float latitude=1.5707963f*(tissue==6 ? 2.f*(t>1.5f?t-2.f:t):t);
     float x=sin(latitude)*cos(a), y=sin(latitude)*sin(a), z=cos(latitude);
     float swirl=sin(4.f*x+3.f*y+phase)+cos(5.f*z-2.f*x);
     float fold=17.f*z+8.f*y+3.f*swirl;
-    return 1.f+.09f*strandWave(fold,46.f*(footprint.x+footprint.y),swirl);
+    return 1.f+.09f*strandWave(fold,span,swirl);
 }
 
 // Straight RGB and optical opacity. The gel transmits most light through its
 // face and scatters more towards the silhouette. Canals lie in the bell skin.
 inline float4 shade(float3 n,float3 eye,float3 light,float4 uv,int tissue,float lobes,float clock,
-                    float3 body,float3 bright,float3 accent,float worldPhase,float observation,float interior,bool foreground,float2 footprint) {
+                    float3 body,float3 bright,float3 accent,float worldPhase,float observation,float interior,bool foreground,float2 footprint,bool passage=false) {
     n=direction(n); eye=direction(eye);
     if(tissue==6) {
+        if(!passage && uv.y>=6.f) {
+            // Three moving fronts traverse the loop without a phase seam.
+            float pulse=.5f+.5f*cos(6.283185f*(3.f/13.f)*uv.x-clock*1.38f+worldPhase);
+            float light=pulse*pulse*pulse*pulse;
+            float3 tint=blend(float3{.14f,.65f,.71f},float3{.52f,.94f,.84f},light);
+            return {tint.x,tint.y,tint.z,(.24f+.32f*light)*(1.f-ease(.12f,.65f,footprint.y))};
+        }
+        if(!passage && uv.y>=4.f) {
+            float rim=1.f-sat(abs(dot(n,eye)));
+            float glint=pow(sat(abs(dot(n,direction(light+eye)))),28.f);
+            float3 tint=blend(accent,bright,.34f+.56f*glint);
+            return {tint.x,tint.y,tint.z,.045f+.50f*rim*rim+.29f*glint};
+        }
         bool inner=uv.y>1.5f;
         float latitude=(uv.y-(inner?2.f:0.f)-.5f)*3.14159265f;
         float3 address={cos(latitude)*cos(uv.x),cos(latitude)*sin(uv.x),sin(latitude)};
@@ -448,20 +482,33 @@ inline float4 shade(float3 n,float3 eye,float3 light,float4 uv,int tissue,float 
         float density=inner ? .055f+.22f*shaft : .07f+back*(.23f+.17f*halo);
         density*=1.f+observation*(back*.45f-(1.f-back)*.45f);
         colour=blend(colour,bright,inner?.20f*observation*shaft:0.f);
-        float alpha=1.f-exp(-density*chord);
+        // Branches split at different depths on the two floating skins.
+        float fork=.36f*ease(-.45f,.58f,address.z);
+        float vein=abs(sin(5.f*address.x+2.f*veil+.6f*sin(7.f*address.z-clock*.16f)));
+        float width=.037f+4.f*(footprint.x+footprint.y);
+        float branch=(vein-fork)/width;
+        float network=(exp(-vein*vein/(width*width))+.65f*exp(-branch*branch))*(.037f/width);
+        colour=blend(colour,bright,.58f*network);
+        float alpha=1.f-exp(-density*chord-.28f*network);
         return {colour.x,colour.y,colour.z,alpha};
     }
     float latitude=uv.y*1.5707963f;
     float x=sin(latitude)*cos(uv.x),y=sin(latitude)*sin(uv.x),z=cos(latitude);
     float eddy=sin(4.f*x+3.f*y+worldPhase+.24f*clock)+cos(5.f*z-2.f*x-.19f*clock);
     float field=sin(6.f*z+3.f*y+2.1f*eddy)+.52f*cos(8.f*x-2.f*y+eddy);
-    float vein=exp(-42.f*field*field)/(1.f+32.f*(footprint.x+footprint.y));
+    float lineWidth=.11f+5.f*(footprint.x+footprint.y);
+    float vein=exp(-field*field/(lineWidth*lineWidth))*(.11f/lineWidth);
     float edge=1.f-sat(abs(dot(n,eye))), rim=edge*edge;
     float diffuse=.5f+.5f*dot(n,light);
     float spec=pow(sat(abs(dot(n,direction(light+eye)))),22.f);
     float3 gel=blend(body,accent,.15f+.11f*sin(field+clock*.13f));
     float3 col=blend(gel,bright,sat(.18f*diffuse+.48f*rim+.28f*vein+.36f*spec));
-    col*=.84f+.18f*diffuse+.07f*eddy;
+    // Wrapped backlight through the gel, weighted by local optical path.
+    float backlight=sat(.5f-.5f*dot(light,eye));
+    float thickness=.2f+.8f*abs(dot(n,eye));
+    float3 transmitted=bright*float3{exp(-.82f*thickness),exp(-1.18f*thickness),exp(-.93f*thickness)};
+    col*=.71f+.22f*diffuse+.07f*eddy;
+    col+=transmitted*(.08f+.24f*backlight+.17f*rim);
     float alpha=(foreground?.19f:.13f)+.52f*rim+.14f*vein+.18f*spec+.16f*interior;
     alpha*=1.f-.30f*observation*(1.f-edge);
     return {col.x,col.y,col.z,sat(alpha)};

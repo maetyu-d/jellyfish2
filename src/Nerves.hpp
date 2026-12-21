@@ -19,9 +19,15 @@ struct Nerve {
     struct Contact { Seed seed=0; double familiarity=0; };
     std::array<Contact,4> contacts{};
     double boldness=0, preferredLight=0, habituation=0;
-    Vec3 attention{}, intent{}, delayed{}, motor{}, velocity{}, displacement{};
+    Vec3 attentionTarget{}, attentionLoad{}, attention{};
+    double antennaLoad=0, antennaResponse=0;
+    Vec3 intent{}, delayed{}, motor{}, velocity{}, displacement{};
     Vec3 receivedFrom{}, innerDirection{};
     double excitation=0, received=0, emitted=0, innerActivity=0;
+    Vec3 organLoad{}, organLag{}, coreLoad{}, coreLag{};
+    Vec3 pressureTarget{}, pressureLoad{}, compression{};
+    double pulseLoad=0, pulseStrain=0;
+    double entrainment=0, disturbance=0, sleep=0;
     double muscleLoad=0;
     double pressure=0, hesitation=0, phaseShift=0, naturalRate=0, tempo=1;
     double lastFire=-10, previousPhase=-1, relayAt=0, discharge=0;

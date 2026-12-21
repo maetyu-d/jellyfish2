@@ -43,7 +43,7 @@ public:
         for(const auto& v:mesh.vertices) {
             float height=optics::sectionIndex(v);
             int k=std::min(int(height),sectionCount-2);
-            auto skin=optics::skin(v,pose[k],pose[k+1],height-k,a.flex);
+            auto skin=optics::skin(v,pose[k],pose[k+1],height-k,a.flex,a.organ,a.core);
             Float3 p=centre+simd_mul(axes,skin.p)*float(a.scale);
             if (int(v.position.w)==int(Tissue::tentacle)) {
                 float pixelSize=std::max(p.z,0.f)/float(a.scale*f.focal);

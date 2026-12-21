@@ -79,7 +79,11 @@ void addBellSky(Frame& frame,const Medusa& a,Seed seed,double opacity,bool litWa
     sky.water=pack(palette.water,litWater?a.drift:-1.);
     sky.pearl=pack(mix(palette.bright,Vec3{.90,.91,1.},.57),a.interior);
     sky.nearClip=float(frame.nearPlane/a.scale);
-    sky.minDistance=float(std::max(0.,length(centre)-extent));
+    // When swimming inside a host, its inscribed sphere also gives a
+    // lower bound on exit distance. Look for closer nested skies first.
+    double distance=length(centre);
+    double inner=a.scale*std::min(radial,axial);
+    sky.minDistance=float(std::max({0.,distance-extent,inner-distance})*.99999);
     sky.scale=float(a.scale);
     sky.owner=a.wallOwner;
     frame.skies.push_back(sky);
@@ -96,7 +100,13 @@ void Game::animal(const Node& node,double scale,int shape,const LayerPalette& co
     auto local=[&](Vec3 v) {return Vec3{dot(v,basis[0]),dot(v,basis[1]),0};};
     animal.attention=local(nerve.attention);
     animal.drive=local(nerve.motor+(&node==&avatar_?steerLean_:Vec3{}));
+    auto tissue=[&](Vec3 v) {
+        return pack({dot(v,basis[0]),dot(v,basis[1]),dot(v,basis[2])});
+    };
+    animal.organ=tissue(nerve.organLag);
+    animal.core=tissue(nerve.coreLag);
     animal.received=nerve.received;
+    animal.antennaResponse=nerve.antennaResponse;
     animal.emitted=nerve.emitted;
     animal.chorus=nerve.innerActivity;
     animal.passAge=time_-nerve.lastCarried;
@@ -114,6 +124,8 @@ void Game::animal(const Node& node,double scale,int shape,const LayerPalette& co
         double regional=bellStroke(node.stroke+.47*bias).muscle;
         double pull=.14*(regional-muscle)+.12*bias*(.34+.66*muscle)
                    +.060*nerve.muscleLoad+.032*nerve.excitation;
+        double squeeze=dot(nerve.compression,node.swimAxes[k/2])*(k%2?-1.:1.);
+        pull+=.105*squeeze+.045*nerve.disturbance;
         double alignment=(k<2?sector.x:sector.y)*(k%2?-1.:1.);
         pull+=answer*(.024+.094*std::max(0.,alignment));
         animal.flex[k]=float(std::clamp(pull,-.10,.23)*(node.main?.46:1.));
